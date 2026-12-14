@@ -159,6 +159,13 @@ class HumanBiasExecutionStrategy(IStrategy):
         side: str,
         **kwargs,
     ) -> float:
+        # 手动强制开单（如测试 0.1 层）时，严格尊重调用方指定的 proposed_stake
+        if entry_tag == "force_entry" and proposed_stake and proposed_stake > 0:
+            stake = float(proposed_stake)
+            if min_stake:
+                stake = max(stake, min_stake)
+            return min(stake, max_stake)
+
         is_mstr = pair.startswith("MSTR")
         if self._is_backtest():
             base_layers = 0.5 if is_mstr else 1.0

@@ -31,10 +31,10 @@
     "note": "微策略自带杠杆属性：首仓减半0.5层，只跑主趋势"
   },
   "QQQ/USDT:USDT": {
-    "bias": "NEUTRAL",
+    "bias": "SHORT",
     "initial_layers": 1.0,
     "add_layers": 0.5,
     "max_layers": 2.0,
-    "note": "纳指100 ETF：默认观望，确认大方向后在面板切换"
+    "note": "纳指100 ETF：大方向做空"
   }
 }
