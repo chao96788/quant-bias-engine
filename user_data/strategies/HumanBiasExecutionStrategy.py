@@ -339,6 +339,7 @@ class HumanBiasExecutionStrategy(IStrategy):
     def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         pair = metadata["pair"]
         is_mstr = pair.startswith("MSTR")
+        is_us_equity = pair.startswith(("MSTR", "QQQ"))
         max_sl_dist = 0.085 if is_mstr else 0.065
 
         if self._is_backtest():
@@ -352,8 +353,8 @@ class HumanBiasExecutionStrategy(IStrategy):
         dist_to_long_sl = (dataframe["close"] - dataframe["struct_sl_long"]) / dataframe["close"]
         dist_to_short_sl = (dataframe["struct_sl_short"] - dataframe["close"]) / dataframe["close"]
 
-        # === 引擎 2：全天候空仓横盘箱体（0.3 层小仓；MSTR 美股易跳空，不跑横盘箱体） ===
-        if not is_mstr:
+        # === 引擎 2：全天候空仓横盘箱体（0.3 层小仓；美股标的 MSTR/QQQ 易跳空，不跑横盘箱体） ===
+        if not is_us_equity:
             dataframe.loc[
                 (
                     dataframe["is_valid_box"]
