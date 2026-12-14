@@ -1,0 +1,30 @@
+services:
+  freqtrade:
+    image: freqtradeorg/freqtrade:stable
+    restart: unless-stopped
+    container_name: freqtrade-gate
+    env_file:
+      - .env
+    volumes:
+      - "./user_data:/freqtrade/user_data"
+    ports:
+      - "8080:8080"
+    command: >
+      trade
+      --logfile /freqtrade/user_data/logs/freqtrade.log
+      --db-url sqlite:////freqtrade/user_data/tradesv3_live.sqlite
+      --config /freqtrade/user_data/config.json
+      --strategy HumanBiasExecutionStrategy
+
+  bias-panel:
+    image: python:3.12-slim
+    restart: unless-stopped
+    container_name: freqtrade-bias-panel
+    env_file:
+      - .env
+    volumes:
+      - "./bias_panel:/app:ro"
+      - "./user_data:/data"
+    ports:
+      - "18081:8081"
+    command: ["python", "/app/server.py"]

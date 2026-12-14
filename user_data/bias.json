@@ -1,0 +1,26 @@
+{
+  "_global": {
+    "max_total_layers": 10.0
+  },
+  "BTC/USDT:USDT": {
+    "bias": "SHORT",
+    "initial_layers": 1.0,
+    "add_layers": 0.5,
+    "max_layers": 4.0,
+    "note": "BTC 大方向做空"
+  },
+  "ETH/USDT:USDT": {
+    "bias": "SHORT",
+    "initial_layers": 1.0,
+    "add_layers": 0.5,
+    "max_layers": 3.0,
+    "note": "ETH 大方向做空"
+  },
+  "XAU/USDT:USDT": {
+    "bias": "SHORT",
+    "initial_layers": 1.0,
+    "add_layers": 0.5,
+    "max_layers": 3.0,
+    "note": "黄金 XAU 大方向做空"
+  }
+}

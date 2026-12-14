@@ -1,0 +1,617 @@
+import json
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+import numpy as np
+import talib.abstract as ta
+from pandas import DataFrame
+
+from freqtrade.persistence import Trade
+from freqtrade.strategy import IStrategy, informative
+
+BIAS_FILE = Path("/freqtrade/user_data/bias.json")
+
+
+class HumanBiasExecutionStrategy(IStrategy):
+    """
+    BTC + ETH + 黄金(XAU) 双体制自适应组合策略（主趋势长线 + 全天候箱体横盘）
+    - 全局组合风控：三标的合计名义仓位严格不超过 _global.max_total_layers（默认 10 层）
+    - 引擎 1【主趋势长线（优先）】：
+        1) 通道 A（1.0 层）：4H 横盘筹码箱体 / EMA20&52 / 斐波那契 / MACD 多重共振 + 15m 滞涨/企稳
+        2) 通道 B（0.5 层）：15m 强实体破位防踏空先遣小仓
+        3) 止损/移动止盈：4H 结构前高/前低动态止损 + 顺势 >= 3.5% 保本 + 阶梯移动止盈
+    - 引擎 2【全天候空仓横盘箱体（0.3 层小仓，不补仓）】：
+        1) 四重箱体检测：1H ADX < 22 + 15m CHOP > 55 + 6H 振幅 0.6%~2.8% + 上下沿各至少测试 2 次
+        2) 高出箱体上沿收阴做空、低出箱体下沿收阳做多
+        3) 宽止损（-2.2%）+ 快止盈（回归箱体中轴 >= +0.4% 或 +0.9% 落袋）；若 1H ADX > 28 变盘且逆大势则自动撤退
+    """
+
+    INTERFACE_VERSION = 3
+    can_short = True
+    timeframe = "15m"
+    startup_candle_count = 80
+
+    stoploss = -0.70
+    use_custom_stoploss = True
+
+    position_adjustment_enable = True
+    max_entry_position_adjustment = 2
+
+    minimal_roi = {"0": 100}
+
+    plot_config = {
+        "main_plot": {
+            "ema20": {"color": "#f0b90b"},
+            "ema20_4h": {"color": "#58a6ff"},
+            "ema52_4h": {"color": "#bc8cff"},
+            "box_mid_4h": {"color": "#ffa657", "type": "line"},
+            "range_high": {"color": "#8b949e", "type": "line"},
+            "range_low": {"color": "#8b949e", "type": "line"},
+            "struct_sl_short": {"color": "#f85149", "type": "line"},
+            "struct_sl_long": {"color": "#3fb950", "type": "line"},
+        },
+        "subplots": {
+            "4H MACD": {
+                "macd_4h": {"color": "#58a6ff"},
+                "macdsignal_4h": {"color": "#ffa657"},
+                "macdhist_4h": {"color": "#8b949e", "type": "bar"},
+            },
+            "Regime (ADX / CHOP)": {
+                "adx_1h": {"color": "#f85149"},
+                "chop": {"color": "#3fb950"},
+            },
+        },
+    }
+
+    _bias_cache: Dict[str, Any] = {}
+    _bias_mtime: float = 0.0
+
+    def _load_bias_map(self) -> Dict[str, Any]:
+        if not BIAS_FILE.exists():
+            return {}
+        try:
+            mtime = BIAS_FILE.stat().st_mtime
+            if mtime != self._bias_mtime:
+                self._bias_cache = json.loads(BIAS_FILE.read_text(encoding="utf-8"))
+                self._bias_mtime = mtime
+        except Exception:
+            pass
+        return self._bias_cache
+
+    def _get_global_max_layers(self) -> float:
+        if self._is_backtest():
+            return 10.0
+        g = self._load_bias_map().get("_global", {})
+        return max(1.0, min(float(g.get("max_total_layers", 10.0)), 10.0))
+
+    def _get_pair_config(self, pair: str) -> Dict[str, Any]:
+        cfg = self._load_bias_map().get(pair, {})
+        if isinstance(cfg, str):
+            return {"bias": cfg.upper(), "initial_layers": 1.0, "add_layers": 0.5, "max_layers": 3.5}
+        return {
+            "bias": str(cfg.get("bias", "NEUTRAL")).upper(),
+            "initial_layers": max(0.5, min(float(cfg.get("initial_layers", 1.0)), 10.0)),
+            "add_layers": max(0.5, min(float(cfg.get("add_layers", 0.5)), 5.0)),
+            "max_layers": max(1.0, min(float(cfg.get("max_layers", 3.5)), 10.0)),
+        }
+
+    def _is_backtest(self) -> bool:
+        return bool(self.dp and self.dp.runmode.value in ("backtest", "hyperopt"))
+
+    def _get_account_equity(self) -> float:
+        if self.wallets:
+            total = self.wallets.get_total_stake_amount()
+            if total and total > 0:
+                return float(total)
+        return 100.0
+
+    def _get_portfolio_used_layers(self) -> float:
+        equity = self._get_account_equity()
+        try:
+            open_trades = Trade.get_open_trades()
+        except Exception:
+            return 0.0
+        total_notional = sum(float(t.stake_amount) * float(t.leverage or 1.0) for t in open_trades)
+        return total_notional / equity
+
+    def leverage(
+        self,
+        pair: str,
+        current_time: datetime,
+        current_rate: float,
+        proposed_leverage: float,
+        max_leverage: float,
+        entry_tag: Optional[str],
+        side: str,
+        **kwargs,
+    ) -> float:
+        target = self._get_global_max_layers()
+        return max(3.0, min(target, 10.0, max_leverage))
+
+    def confirm_trade_entry(
+        self,
+        pair: str,
+        order_type: str,
+        amount: float,
+        rate: float,
+        time_in_force: str,
+        current_time: datetime,
+        entry_tag: Optional[str],
+        side: str,
+        **kwargs,
+    ) -> bool:
+        equity = self._get_account_equity()
+        new_layers = (amount * rate) / equity
+        used_layers = self._get_portfolio_used_layers()
+        return (used_layers + new_layers) <= (self._get_global_max_layers() + 0.05)
+
+    def custom_stake_amount(
+        self,
+        pair: str,
+        current_time: datetime,
+        current_rate: float,
+        proposed_stake: float,
+        min_stake: Optional[float],
+        max_stake: float,
+        leverage: float,
+        entry_tag: Optional[str],
+        side: str,
+        **kwargs,
+    ) -> float:
+        base_layers = 1.0 if self._is_backtest() else self._get_pair_config(pair)["initial_layers"]
+        if entry_tag and entry_tag.startswith("range_box_"):
+            # 全天候箱体横盘单：固定 0.3 层小仓位
+            desired_layers = 0.3
+        elif entry_tag and entry_tag.startswith("scout_"):
+            # 防踏空破位先遣单：0.5 层
+            desired_layers = 0.5
+        else:
+            desired_layers = base_layers
+
+        remaining_layers = max(0.0, self._get_global_max_layers() - self._get_portfolio_used_layers())
+        layers = min(desired_layers, remaining_layers)
+        if layers < 0.25:
+            return 0.0
+
+        equity = self._get_account_equity()
+        stake = equity * (layers / leverage)
+        if min_stake:
+            stake = max(stake, min_stake)
+        return min(stake, max_stake)
+
+    @informative("1d")
+    def populate_indicators_1d(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
+        dataframe["ema20"] = ta.EMA(dataframe, timeperiod=20)
+        return dataframe
+
+    @informative("4h")
+    def populate_indicators_4h(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
+        dataframe["ema20"] = ta.EMA(dataframe, timeperiod=20)
+        dataframe["ema52"] = ta.EMA(dataframe, timeperiod=52)
+        dataframe["atr"] = ta.ATR(dataframe, timeperiod=14)
+
+        macd = ta.MACD(dataframe, fastperiod=12, slowperiod=26, signalperiod=9)
+        dataframe["macd"] = macd["macd"]
+        dataframe["macdsignal"] = macd["macdsignal"]
+        dataframe["macdhist"] = macd["macdhist"]
+
+        dataframe["swing_high"] = dataframe["high"].rolling(10).max()
+        dataframe["swing_low"] = dataframe["low"].rolling(10).min()
+
+        hi4 = dataframe["high"].rolling(4).max()
+        lo4 = dataframe["low"].rolling(4).min()
+        is_box = (hi4 - lo4) <= (dataframe["atr"] * 2.6)
+
+        dataframe["box_high"] = np.where(is_box, hi4, np.nan)
+        dataframe["box_low"] = np.where(is_box, lo4, np.nan)
+        dataframe["box_mid"] = np.where(is_box, (hi4 + lo4) / 2.0, np.nan)
+
+        dataframe["box_high"] = dataframe["box_high"].ffill().shift(1)
+        dataframe["box_low"] = dataframe["box_low"].ffill().shift(1)
+        dataframe["box_mid"] = dataframe["box_mid"].ffill().shift(1)
+        return dataframe
+
+    @informative("1h")
+    def populate_indicators_1h(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
+        dataframe["ema20"] = ta.EMA(dataframe, timeperiod=20)
+        # 1H ADX：用于区分单边趋势市（> 25）与横盘震荡市（< 22）
+        dataframe["adx"] = ta.ADX(dataframe, timeperiod=14)
+        return dataframe
+
+    def populate_indicators(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
+        dataframe["rsi"] = ta.RSI(dataframe, timeperiod=14)
+        dataframe["ema20"] = ta.EMA(dataframe, timeperiod=20)
+        dataframe["atr"] = ta.ATR(dataframe, timeperiod=14)
+        bollinger = ta.BBANDS(dataframe, timeperiod=20, nbdevup=2.0, nbdevdn=2.0)
+        dataframe["bb_lower"] = bollinger["lowerband"]
+        dataframe["bb_upper"] = bollinger["upperband"]
+
+        # 4H 结构止损线 & 斐波那契
+        dataframe["struct_sl_short"] = dataframe["swing_high_4h"] * 1.003
+        dataframe["struct_sl_long"] = dataframe["swing_low_4h"] * 0.997
+
+        range_4h = (dataframe["swing_high_4h"] - dataframe["swing_low_4h"]).clip(lower=1e-6)
+        dataframe["fib_382_short"] = dataframe["swing_low_4h"] + range_4h * 0.382
+        dataframe["fib_500_short"] = dataframe["swing_low_4h"] + range_4h * 0.500
+        dataframe["fib_618_short"] = dataframe["swing_low_4h"] + range_4h * 0.618
+        dataframe["fib_382_long"] = dataframe["swing_high_4h"] - range_4h * 0.382
+        dataframe["fib_500_long"] = dataframe["swing_high_4h"] - range_4h * 0.500
+        dataframe["fib_618_long"] = dataframe["swing_high_4h"] - range_4h * 0.618
+
+        # 4H 多重共振打分（横盘箱体 + 4H EMA20/52 + 斐波那契 + 4H MACD）
+        hit_box_short = (
+            dataframe["box_low_4h"].notna()
+            & (dataframe["high"] >= dataframe["box_low_4h"] * 0.998)
+            & (dataframe["close"] <= dataframe["box_high_4h"] * 1.005)
+        )
+        hit_ema4h_short = (
+            (dataframe["high"] >= dataframe["ema20_4h"] * 0.996)
+            | (dataframe["high"] >= dataframe["ema52_4h"] * 0.996)
+        )
+        hit_fib_short = dataframe["high"] >= dataframe["fib_382_short"]
+        macd_bear_4h = (dataframe["macdhist_4h"] < 0) | (dataframe["macdhist_4h"] < dataframe["macdhist_4h"].shift(16))
+
+        dataframe["short_confluence"] = (
+            hit_box_short.astype(int)
+            + hit_ema4h_short.astype(int)
+            + hit_fib_short.astype(int)
+            + macd_bear_4h.astype(int)
+        )
+
+        hit_box_long = (
+            dataframe["box_high_4h"].notna()
+            & (dataframe["low"] <= dataframe["box_high_4h"] * 1.002)
+            & (dataframe["close"] >= dataframe["box_low_4h"] * 0.995)
+        )
+        hit_ema4h_long = (
+            (dataframe["low"] <= dataframe["ema20_4h"] * 1.004)
+            | (dataframe["low"] <= dataframe["ema52_4h"] * 1.004)
+        )
+        hit_fib_long = dataframe["low"] <= dataframe["fib_382_long"]
+        macd_bull_4h = (dataframe["macdhist_4h"] > 0) | (dataframe["macdhist_4h"] > dataframe["macdhist_4h"].shift(16))
+
+        dataframe["long_confluence"] = (
+            hit_box_long.astype(int)
+            + hit_ema4h_long.astype(int)
+            + hit_fib_long.astype(int)
+            + macd_bull_4h.astype(int)
+        )
+
+        # 15m 破位先遣单特征
+        bar_range = (dataframe["high"] - dataframe["low"]).replace(0, 1e-9)
+        body_ratio = (dataframe["close"] - dataframe["open"]).abs() / bar_range
+        valid_size = bar_range >= (dataframe["atr"] * 0.6)
+
+        dataframe["prev_6_low"] = dataframe["low"].shift(1).rolling(6).min()
+        dataframe["prev_6_high"] = dataframe["high"].shift(1).rolling(6).max()
+
+        dataframe["bear_breakout"] = (
+            (dataframe["close"] < dataframe["open"])
+            & (body_ratio >= 0.50)
+            & valid_size
+            & (dataframe["close"] < dataframe["prev_6_low"])
+        )
+        dataframe["bull_breakout"] = (
+            (dataframe["close"] > dataframe["open"])
+            & (body_ratio >= 0.50)
+            & valid_size
+            & (dataframe["close"] > dataframe["prev_6_high"])
+        )
+
+        # === 全天候四重箱体检测引擎（1H ADX + 15m CHOP + 6H 水平箱体 + 触边共识次数） ===
+        # 1) Choppiness Index (CHOP, 14周期): > 55 为震荡横盘，> 61.8 为强横盘
+        tr = ta.TRANGE(dataframe)
+        tr_sum_14 = tr.rolling(14).sum()
+        hl_14 = (dataframe["high"].rolling(14).max() - dataframe["low"].rolling(14).min()).replace(0, 1e-9)
+        dataframe["chop"] = 100.0 * np.log10((tr_sum_14 / hl_14).clip(lower=1.0)) / np.log10(14.0)
+
+        # 2) 过去 24 根 15m K 线（6 小时）水平箱体边界
+        dataframe["range_high"] = dataframe["high"].shift(1).rolling(24).max()
+        dataframe["range_low"] = dataframe["low"].shift(1).rolling(24).min()
+        dataframe["range_mid"] = (dataframe["range_high"] + dataframe["range_low"]) / 2.0
+        box_span = (dataframe["range_high"] - dataframe["range_low"]).clip(lower=1e-9)
+        box_pct = box_span / dataframe["close"].replace(0, 1e-9)
+
+        # 3) 触边共识认证：统计过去 24 根中触及上沿 20% 带与下沿 20% 带的次数（各 >= 2 次）
+        near_top = (dataframe["high"] >= (dataframe["range_high"] - box_span * 0.20)).astype(int)
+        near_bot = (dataframe["low"] <= (dataframe["range_low"] + box_span * 0.20)).astype(int)
+        top_touches = near_top.shift(1).rolling(24).sum()
+        bot_touches = near_bot.shift(1).rolling(24).sum()
+
+        # 四重箱体成立条件（周六日天然大概率满足，工作日横盘期也会自动捕获）
+        dataframe["is_valid_box"] = (
+            (dataframe["adx_1h"] < 22.0)
+            & (dataframe["chop"] > 55.0)
+            & (box_pct >= 0.006)
+            & (box_pct <= 0.028)
+            & (top_touches >= 2)
+            & (bot_touches >= 2)
+        )
+
+        return dataframe
+
+    def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
+        pair = metadata["pair"]
+
+        if self._is_backtest():
+            allow_long = (dataframe["ema20_4h"] > dataframe["ema52_4h"]) & (dataframe["close"] > dataframe["ema20_1d"])
+            allow_short = (dataframe["ema20_4h"] < dataframe["ema52_4h"]) & (dataframe["close"] < dataframe["ema20_1d"])
+        else:
+            bias = self._get_pair_config(pair)["bias"]
+            allow_long = bias == "LONG"
+            allow_short = bias == "SHORT"
+
+        dist_to_long_sl = (dataframe["close"] - dataframe["struct_sl_long"]) / dataframe["close"]
+        dist_to_short_sl = (dataframe["struct_sl_short"] - dataframe["close"]) / dataframe["close"]
+
+        # === 引擎 2：全天候空仓横盘箱体（0.3 层小仓，高出箱体做空、低出箱体做多） ===
+        dataframe.loc[
+            (
+                dataframe["is_valid_box"]
+                & (dataframe["high"] >= dataframe["range_high"] * 0.999)
+                & (dataframe["close"] < dataframe["open"])
+                & (dataframe["rsi"] > 58)
+                & (dataframe["volume"] > 0)
+            ),
+            ["enter_short", "enter_tag"],
+        ] = (1, "range_box_short")
+
+        dataframe.loc[
+            (
+                dataframe["is_valid_box"]
+                & (dataframe["low"] <= dataframe["range_low"] * 1.001)
+                & (dataframe["close"] > dataframe["open"])
+                & (dataframe["rsi"] < 42)
+                & (dataframe["volume"] > 0)
+            ),
+            ["enter_long", "enter_tag"],
+        ] = (1, "range_box_long")
+
+        # === 引擎 1：全天候主趋势模块（优先级高于横盘单） ===
+        # 通道 B：0.5 层防踏空先遣小仓
+        dataframe.loc[
+            (
+                allow_long
+                & dataframe["bull_breakout"]
+                & (dataframe["close"] > dataframe["ema20"])
+                & (dataframe["rsi"] < 70)
+                & (dist_to_long_sl > 0.004)
+                & (dist_to_long_sl <= 0.065)
+                & (dataframe["volume"] > 0)
+            ),
+            ["enter_long", "enter_tag"],
+        ] = (1, "scout_15m_long_breakout")
+
+        dataframe.loc[
+            (
+                allow_short
+                & dataframe["bear_breakout"]
+                & (dataframe["close"] < dataframe["ema20"])
+                & (dataframe["rsi"] > 30)
+                & (dist_to_short_sl > 0.004)
+                & (dist_to_short_sl <= 0.065)
+                & (dataframe["volume"] > 0)
+            ),
+            ["enter_short", "enter_tag"],
+        ] = (1, "scout_15m_short_breakout")
+
+        # 通道 A：标准 1.0 层多重共振入场
+        hit_long_zone = (
+            (dataframe["low"] <= dataframe["ema20"])
+            | (dataframe["low"] <= dataframe["ema20_1h"])
+            | (dataframe["long_confluence"] >= 2)
+            | (dataframe["low"] <= dataframe["bb_lower"])
+        )
+        dataframe.loc[
+            (
+                allow_long
+                & hit_long_zone
+                & (dataframe["rsi"] < 46)
+                & (dataframe["close"] > dataframe["open"])
+                & (dist_to_long_sl > 0.004)
+                & (dist_to_long_sl <= 0.065)
+                & (dataframe["volume"] > 0)
+            ),
+            ["enter_long", "enter_tag"],
+        ] = (1, "mtf_15m_long_confluence")
+
+        hit_short_zone = (
+            (dataframe["high"] >= dataframe["ema20"])
+            | (dataframe["high"] >= dataframe["ema20_1h"])
+            | (dataframe["short_confluence"] >= 2)
+            | (dataframe["high"] >= dataframe["bb_upper"])
+        )
+        dataframe.loc[
+            (
+                allow_short
+                & hit_short_zone
+                & (dataframe["rsi"] > 54)
+                & (dataframe["close"] < dataframe["open"])
+                & (dist_to_short_sl > 0.004)
+                & (dist_to_short_sl <= 0.065)
+                & (dataframe["volume"] > 0)
+            ),
+            ["enter_short", "enter_tag"],
+        ] = (1, "mtf_15m_short_confluence")
+
+        return dataframe
+
+    def populate_exit_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
+        return dataframe
+
+    def custom_exit(
+        self,
+        pair: str,
+        trade: Trade,
+        current_time: datetime,
+        current_rate: float,
+        current_profit: float,
+        **kwargs,
+    ) -> Optional[str]:
+        if not self.dp:
+            return None
+        df, _ = self.dp.get_analyzed_dataframe(pair, self.timeframe)
+        if len(df) == 0:
+            return None
+        last = df.iloc[-1]
+        lev = float(trade.leverage or 10.0)
+        price_move = current_profit / lev
+
+        is_box_trade = bool(trade.enter_tag and trade.enter_tag.startswith("range_box_"))
+
+        # === 1. 全天候箱体横盘单：宽止损 + 快止盈（回归中轴或 +0.9% 落袋，变盘 ADX > 28 逆势撤退） ===
+        if is_box_trade:
+            if price_move >= 0.009:
+                return "box_tp_fast"
+            if trade.is_short and price_move >= 0.004 and current_rate <= float(last["range_mid"]):
+                return "box_tp_mid"
+            if (not trade.is_short) and price_move >= 0.004 and current_rate >= float(last["range_mid"]):
+                return "box_tp_mid"
+            # 若 1H ADX 突破 28 说明横盘结束进入强单边：如果与大方向相反，果断平仓不扛单
+            if float(last["adx_1h"]) >= 28.0:
+                if self._is_backtest():
+                    against_trend = (trade.is_short and last["ema20_4h"] > last["ema52_4h"]) or (
+                        (not trade.is_short) and last["ema20_4h"] < last["ema52_4h"]
+                    )
+                else:
+                    bias = self._get_pair_config(pair)["bias"]
+                    against_trend = (trade.is_short and bias == "LONG") or ((not trade.is_short) and bias == "SHORT")
+                if against_trend:
+                    return "box_breakout_escape"
+            return None
+
+        # === 2. 主趋势长线单：大方向反转/切换为观望时离场 ===
+        if self._is_backtest():
+            if (not trade.is_short) and last["ema20_4h"] < last["ema52_4h"]:
+                return "trend_4h_flip_exit"
+            if trade.is_short and last["ema20_4h"] > last["ema52_4h"]:
+                return "trend_4h_flip_exit"
+        else:
+            bias = self._get_pair_config(pair)["bias"]
+            if (not trade.is_short) and bias != "LONG":
+                return "manual_bias_exit"
+            if trade.is_short and bias != "SHORT":
+                return "manual_bias_exit"
+
+        return None
+
+    def adjust_trade_position(
+        self,
+        trade: Trade,
+        current_time: datetime,
+        current_rate: float,
+        current_profit: float,
+        min_stake: Optional[float],
+        max_stake: float,
+        current_entry_rate: float,
+        current_exit_rate: float,
+        current_entry_profit: float,
+        current_exit_profit: float,
+        **kwargs,
+    ) -> Optional[float]:
+        # 箱体横盘 0.3 层小仓单不做逆势补仓
+        if trade.enter_tag and trade.enter_tag.startswith("range_box_"):
+            return None
+
+        cfg = (
+            {"bias": "BACKTEST", "initial_layers": 1.0, "add_layers": 0.5, "max_layers": 3.5}
+            if self._is_backtest()
+            else self._get_pair_config(trade.pair)
+        )
+        if not self._is_backtest():
+            if (trade.is_short and cfg["bias"] != "SHORT") or (not trade.is_short and cfg["bias"] != "LONG"):
+                return None
+
+        lev = float(trade.leverage or 10.0)
+        equity = self._get_account_equity()
+        pair_layers = (float(trade.stake_amount) * lev) / equity
+        portfolio_layers = self._get_portfolio_used_layers()
+
+        if pair_layers + cfg["add_layers"] > cfg["max_layers"] + 1e-6:
+            return None
+        if portfolio_layers + cfg["add_layers"] > self._get_global_max_layers() + 1e-6:
+            return None
+
+        filled_entries = trade.select_filled_orders(trade.entry_side)
+        adds_done = max(0, len(filled_entries) - 1)
+        if adds_done >= 2:
+            return None
+
+        if not self.dp:
+            return None
+        df, _ = self.dp.get_analyzed_dataframe(trade.pair, self.timeframe)
+        if len(df) == 0:
+            return None
+        last = df.iloc[-1]
+
+        price_move = current_profit / lev
+        is_scout = bool(trade.enter_tag and trade.enter_tag.startswith("scout_"))
+
+        if trade.is_short:
+            if current_rate >= float(last["struct_sl_short"]) or last["close"] >= last["open"]:
+                return None
+            score = int(last["short_confluence"])
+            if is_scout and adds_done == 0 and price_move <= -0.008 and score >= 2:
+                pass
+            elif price_move <= -0.015 and score >= 3:
+                pass
+            else:
+                return None
+        else:
+            if current_rate <= float(last["struct_sl_long"]) or last["close"] <= last["open"]:
+                return None
+            score = int(last["long_confluence"])
+            if is_scout and adds_done == 0 and price_move <= -0.008 and score >= 2:
+                pass
+            elif price_move <= -0.015 and score >= 3:
+                pass
+            else:
+                return None
+
+        add_stake = equity * (cfg["add_layers"] / lev)
+        if min_stake and add_stake < min_stake:
+            return None
+        return add_stake if add_stake <= max_stake else None
+
+    def custom_stoploss(
+        self,
+        pair: str,
+        trade: Trade,
+        current_time: datetime,
+        current_rate: float,
+        current_profit: float,
+        after_fill: bool,
+        **kwargs,
+    ) -> Optional[float]:
+        lev = float(trade.leverage or 10.0)
+        price_move = current_profit / lev
+
+        # 全天候箱体 0.3 层小仓单：宽止损（标的 -2.2%）防假突破扫损
+        if trade.enter_tag and trade.enter_tag.startswith("range_box_"):
+            return -(0.022 * lev)
+
+        stop_dist_price = 0.070
+
+        if self.dp:
+            df, _ = self.dp.get_analyzed_dataframe(pair, self.timeframe)
+            if len(df) > 0:
+                last = df.iloc[-1]
+                if trade.is_short:
+                    struct_sl = float(last["struct_sl_short"])
+                    if struct_sl > current_rate:
+                        stop_dist_price = min(0.070, (struct_sl - current_rate) / current_rate)
+                    else:
+                        stop_dist_price = 0.002
+                else:
+                    struct_sl = float(last["struct_sl_long"])
+                    if struct_sl < current_rate:
+                        stop_dist_price = min(0.070, (current_rate - struct_sl) / current_rate)
+                    else:
+                        stop_dist_price = 0.002
+
+        if price_move >= 0.035:
+            breakeven_dist = max(0.002, price_move - 0.003)
+            stop_dist_price = min(stop_dist_price, breakeven_dist)
+
+        return -(max(0.002, stop_dist_price) * lev)
