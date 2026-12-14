@@ -6,21 +6,28 @@
     "bias": "SHORT",
     "initial_layers": 1.0,
     "add_layers": 0.5,
-    "max_layers": 4.0,
+    "max_layers": 3.5,
     "note": "BTC 大方向做空"
   },
   "ETH/USDT:USDT": {
     "bias": "SHORT",
     "initial_layers": 1.0,
     "add_layers": 0.5,
-    "max_layers": 3.0,
+    "max_layers": 2.5,
     "note": "ETH 大方向做空"
   },
   "XAU/USDT:USDT": {
     "bias": "SHORT",
     "initial_layers": 1.0,
     "add_layers": 0.5,
-    "max_layers": 3.0,
+    "max_layers": 2.0,
     "note": "黄金 XAU 大方向做空"
+  },
+  "MSTR/USDT:USDT": {
+    "bias": "SHORT",
+    "initial_layers": 0.5,
+    "add_layers": 0.5,
+    "max_layers": 2.0,
+    "note": "微策略自带杠杆属性：首仓减半0.5层，只跑主趋势"
   }
 }

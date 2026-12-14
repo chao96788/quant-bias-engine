@@ -32,7 +32,7 @@ class HumanBiasExecutionStrategy(IStrategy):
     timeframe = "15m"
     startup_candle_count = 80
 
-    stoploss = -0.70
+    stoploss = -0.85
     use_custom_stoploss = True
 
     position_adjustment_enable = True
@@ -159,13 +159,18 @@ class HumanBiasExecutionStrategy(IStrategy):
         side: str,
         **kwargs,
     ) -> float:
-        base_layers = 1.0 if self._is_backtest() else self._get_pair_config(pair)["initial_layers"]
+        is_mstr = pair.startswith("MSTR")
+        if self._is_backtest():
+            base_layers = 0.5 if is_mstr else 1.0
+        else:
+            base_layers = self._get_pair_config(pair)["initial_layers"]
+
         if entry_tag and entry_tag.startswith("range_box_"):
             # 全天候箱体横盘单：固定 0.3 层小仓位
             desired_layers = 0.3
         elif entry_tag and entry_tag.startswith("scout_"):
-            # 防踏空破位先遣单：0.5 层
-            desired_layers = 0.5
+            # 防踏空破位先遣单：常规 0.5 层，高 Beta 标的(MSTR)降为 0.3 层
+            desired_layers = 0.3 if is_mstr else 0.5
         else:
             desired_layers = base_layers
 
@@ -333,6 +338,8 @@ class HumanBiasExecutionStrategy(IStrategy):
 
     def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         pair = metadata["pair"]
+        is_mstr = pair.startswith("MSTR")
+        max_sl_dist = 0.085 if is_mstr else 0.065
 
         if self._is_backtest():
             allow_long = (dataframe["ema20_4h"] > dataframe["ema52_4h"]) & (dataframe["close"] > dataframe["ema20_1d"])
@@ -345,31 +352,32 @@ class HumanBiasExecutionStrategy(IStrategy):
         dist_to_long_sl = (dataframe["close"] - dataframe["struct_sl_long"]) / dataframe["close"]
         dist_to_short_sl = (dataframe["struct_sl_short"] - dataframe["close"]) / dataframe["close"]
 
-        # === 引擎 2：全天候空仓横盘箱体（0.3 层小仓，高出箱体做空、低出箱体做多） ===
-        dataframe.loc[
-            (
-                dataframe["is_valid_box"]
-                & (dataframe["high"] >= dataframe["range_high"] * 0.999)
-                & (dataframe["close"] < dataframe["open"])
-                & (dataframe["rsi"] > 58)
-                & (dataframe["volume"] > 0)
-            ),
-            ["enter_short", "enter_tag"],
-        ] = (1, "range_box_short")
+        # === 引擎 2：全天候空仓横盘箱体（0.3 层小仓；MSTR 美股易跳空，不跑横盘箱体） ===
+        if not is_mstr:
+            dataframe.loc[
+                (
+                    dataframe["is_valid_box"]
+                    & (dataframe["high"] >= dataframe["range_high"] * 0.999)
+                    & (dataframe["close"] < dataframe["open"])
+                    & (dataframe["rsi"] > 58)
+                    & (dataframe["volume"] > 0)
+                ),
+                ["enter_short", "enter_tag"],
+            ] = (1, "range_box_short")
 
-        dataframe.loc[
-            (
-                dataframe["is_valid_box"]
-                & (dataframe["low"] <= dataframe["range_low"] * 1.001)
-                & (dataframe["close"] > dataframe["open"])
-                & (dataframe["rsi"] < 42)
-                & (dataframe["volume"] > 0)
-            ),
-            ["enter_long", "enter_tag"],
-        ] = (1, "range_box_long")
+            dataframe.loc[
+                (
+                    dataframe["is_valid_box"]
+                    & (dataframe["low"] <= dataframe["range_low"] * 1.001)
+                    & (dataframe["close"] > dataframe["open"])
+                    & (dataframe["rsi"] < 42)
+                    & (dataframe["volume"] > 0)
+                ),
+                ["enter_long", "enter_tag"],
+            ] = (1, "range_box_long")
 
         # === 引擎 1：全天候主趋势模块（优先级高于横盘单） ===
-        # 通道 B：0.5 层防踏空先遣小仓
+        # 通道 B：防踏空先遣小仓
         dataframe.loc[
             (
                 allow_long
@@ -377,7 +385,7 @@ class HumanBiasExecutionStrategy(IStrategy):
                 & (dataframe["close"] > dataframe["ema20"])
                 & (dataframe["rsi"] < 70)
                 & (dist_to_long_sl > 0.004)
-                & (dist_to_long_sl <= 0.065)
+                & (dist_to_long_sl <= max_sl_dist)
                 & (dataframe["volume"] > 0)
             ),
             ["enter_long", "enter_tag"],
@@ -390,13 +398,13 @@ class HumanBiasExecutionStrategy(IStrategy):
                 & (dataframe["close"] < dataframe["ema20"])
                 & (dataframe["rsi"] > 30)
                 & (dist_to_short_sl > 0.004)
-                & (dist_to_short_sl <= 0.065)
+                & (dist_to_short_sl <= max_sl_dist)
                 & (dataframe["volume"] > 0)
             ),
             ["enter_short", "enter_tag"],
         ] = (1, "scout_15m_short_breakout")
 
-        # 通道 A：标准 1.0 层多重共振入场
+        # 通道 A：标准多重共振入场
         hit_long_zone = (
             (dataframe["low"] <= dataframe["ema20"])
             | (dataframe["low"] <= dataframe["ema20_1h"])
@@ -410,7 +418,7 @@ class HumanBiasExecutionStrategy(IStrategy):
                 & (dataframe["rsi"] < 46)
                 & (dataframe["close"] > dataframe["open"])
                 & (dist_to_long_sl > 0.004)
-                & (dist_to_long_sl <= 0.065)
+                & (dist_to_long_sl <= max_sl_dist)
                 & (dataframe["volume"] > 0)
             ),
             ["enter_long", "enter_tag"],
@@ -429,7 +437,7 @@ class HumanBiasExecutionStrategy(IStrategy):
                 & (dataframe["rsi"] > 54)
                 & (dataframe["close"] < dataframe["open"])
                 & (dist_to_short_sl > 0.004)
-                & (dist_to_short_sl <= 0.065)
+                & (dist_to_short_sl <= max_sl_dist)
                 & (dataframe["volume"] > 0)
             ),
             ["enter_short", "enter_tag"],
@@ -591,7 +599,8 @@ class HumanBiasExecutionStrategy(IStrategy):
         if trade.enter_tag and trade.enter_tag.startswith("range_box_"):
             return -(0.022 * lev)
 
-        stop_dist_price = 0.070
+        max_cap = 0.085 if pair.startswith("MSTR") else 0.070
+        stop_dist_price = max_cap
 
         if self.dp:
             df, _ = self.dp.get_analyzed_dataframe(pair, self.timeframe)
@@ -600,13 +609,13 @@ class HumanBiasExecutionStrategy(IStrategy):
                 if trade.is_short:
                     struct_sl = float(last["struct_sl_short"])
                     if struct_sl > current_rate:
-                        stop_dist_price = min(0.070, (struct_sl - current_rate) / current_rate)
+                        stop_dist_price = min(max_cap, (struct_sl - current_rate) / current_rate)
                     else:
                         stop_dist_price = 0.002
                 else:
                     struct_sl = float(last["struct_sl_long"])
                     if struct_sl < current_rate:
-                        stop_dist_price = min(0.070, (current_rate - struct_sl) / current_rate)
+                        stop_dist_price = min(max_cap, (current_rate - struct_sl) / current_rate)
                     else:
                         stop_dist_price = 0.002
 
