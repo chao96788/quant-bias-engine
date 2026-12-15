@@ -265,6 +265,31 @@ class HumanBiasExecutionStrategy(IStrategy):
         dataframe["box_low"] = np.where(is_box, lo4, np.nan)
         dataframe["box_mid"] = np.where(is_box, (hi4 + lo4) / 2.0, np.nan)
 
+        # V12：由 4H K线内部合成标准 12H K线计算 12H MACD（100% 兼容不支持原生 12h 的 Gate 合约）
+        df_12h = (
+            dataframe[["date", "close"]]
+            .set_index("date")
+            .resample("12h")
+            .last()
+            .dropna()
+        )
+        if len(df_12h) >= 35:
+            macd_12h = ta.MACD(df_12h, fastperiod=12, slowperiod=26, signalperiod=9)
+            h12 = macd_12h["macdhist"]
+            df_12h["bear_exhaust_12h"] = (h12 < 0) & (h12 > h12.shift(1)) & (h12.shift(1) > h12.shift(2))
+            df_12h["bull_exhaust_12h"] = (h12 > 0) & (h12 < h12.shift(1)) & (h12.shift(1) < h12.shift(2))
+            # 严格 shift(1) 仅使用已完全收盘的 12H 柱体，防未来函数
+            df_12h["bear_exhaust_12h"] = df_12h["bear_exhaust_12h"].shift(1).fillna(False)
+            df_12h["bull_exhaust_12h"] = df_12h["bull_exhaust_12h"].shift(1).fillna(False)
+            aligned = df_12h[["bear_exhaust_12h", "bull_exhaust_12h"]].reindex(
+                dataframe["date"], method="ffill"
+            ).fillna(False)
+            dataframe["bear_exhaust_12h"] = aligned["bear_exhaust_12h"].values
+            dataframe["bull_exhaust_12h"] = aligned["bull_exhaust_12h"].values
+        else:
+            dataframe["bear_exhaust_12h"] = False
+            dataframe["bull_exhaust_12h"] = False
+
         dataframe["box_high"] = dataframe["box_high"].ffill().shift(1)
         dataframe["box_low"] = dataframe["box_low"].ffill().shift(1)
         dataframe["box_mid"] = dataframe["box_mid"].ffill().shift(1)
@@ -676,5 +701,17 @@ class HumanBiasExecutionStrategy(IStrategy):
         if price_move >= 0.035:
             breakeven_dist = max(0.002, price_move - 0.003)
             stop_dist_price = min(stop_dist_price, breakeven_dist)
+
+        # V12：大额浮盈（标的 >= +4.0%）时，若 12H MACD 动能衰竭（无法继续死叉/金叉加速），
+        # 自动收紧追踪止盈至 1.8%，防大额利润回吐至 12H 归零轴
+        if price_move >= 0.040 and self.dp:
+            df, _ = self.dp.get_analyzed_dataframe(pair, self.timeframe)
+            if len(df) > 0:
+                last = df.iloc[-1]
+                exhausted = (trade.is_short and bool(last.get("bear_exhaust_12h_4h", False))) or (
+                    (not trade.is_short) and bool(last.get("bull_exhaust_12h_4h", False))
+                )
+                if exhausted:
+                    stop_dist_price = min(stop_dist_price, 0.018)
 
         return -(max(0.002, stop_dist_price) * lev)

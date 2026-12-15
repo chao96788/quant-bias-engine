@@ -3,38 +3,38 @@
     "max_total_layers": 10.0
   },
   "BTC/USDT:USDT": {
-    "bias": "SHORT",
+    "bias": "NEUTRAL",
     "initial_layers": 1.0,
     "add_layers": 0.5,
     "max_layers": 3.0,
-    "note": "BTC 大方向做空"
+    "note": "观望：等待 12H 归零轴/新方向确认"
   },
   "ETH/USDT:USDT": {
-    "bias": "SHORT",
+    "bias": "NEUTRAL",
     "initial_layers": 1.0,
     "add_layers": 0.5,
     "max_layers": 2.0,
-    "note": "ETH 大方向做空"
+    "note": "观望：ETH 12H 无法死叉向下，防诱空回抽"
   },
   "XAU/USDT:USDT": {
-    "bias": "SHORT",
+    "bias": "NEUTRAL",
     "initial_layers": 1.0,
     "add_layers": 0.5,
     "max_layers": 1.5,
-    "note": "黄金 XAU 大方向做空"
+    "note": "观望"
   },
   "MSTR/USDT:USDT": {
-    "bias": "SHORT",
+    "bias": "NEUTRAL",
     "initial_layers": 0.5,
     "add_layers": 0.5,
     "max_layers": 1.5,
-    "note": "微策略自带杠杆属性：首仓减半0.5层，只跑主趋势"
+    "note": "观望"
   },
   "QQQ/USDT:USDT": {
-    "bias": "SHORT",
+    "bias": "NEUTRAL",
     "initial_layers": 1.0,
     "add_layers": 0.5,
     "max_layers": 2.0,
-    "note": "纳指100 ETF：大方向做空"
+    "note": "观望"
   }
 }
