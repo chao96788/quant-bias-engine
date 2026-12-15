@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 import numpy as np
+import pandas as pd
 import talib.abstract as ta
 from pandas import DataFrame
 
@@ -66,6 +67,7 @@ class HumanBiasExecutionStrategy(IStrategy):
 
     _bias_cache: Dict[str, Any] = {}
     _bias_mtime: float = 0.0
+    _ratio_cache: Optional[pd.DataFrame] = None
 
     def _load_bias_map(self) -> Dict[str, Any]:
         if not BIAS_FILE.exists():
@@ -146,6 +148,46 @@ class HumanBiasExecutionStrategy(IStrategy):
         used_layers = self._get_portfolio_used_layers()
         return (used_layers + new_layers) <= (self._get_global_max_layers() + 0.05)
 
+    def _get_eth_btc_tilt(self, pair: str, side: str, current_time: datetime) -> float:
+        """
+        V11：基于 ETH/BTC 4H 合成汇率的相对强弱动态配权（严格无未来函数）
+        - 做空时：若 ETH/BTC < 4H EMA20（ETH 弱势），空 ETH 权重 1.25x、空 BTC 0.75x；反之亦然
+        - 做多时：镜像反转（买强不买弱）
+        """
+        if pair not in ("BTC/USDT:USDT", "ETH/USDT:USDT") or not self.dp:
+            return 1.0
+
+        df = self._ratio_cache if self._is_backtest() else None
+        if df is None:
+            df_btc = self.dp.get_pair_dataframe("BTC/USDT:USDT", "4h")
+            df_eth = self.dp.get_pair_dataframe("ETH/USDT:USDT", "4h")
+            if df_btc is None or df_eth is None or len(df_btc) < 25 or len(df_eth) < 25:
+                return 1.0
+            merged = df_eth[["date", "close"]].merge(
+                df_btc[["date", "close"]], on="date", suffixes=("_eth", "_btc")
+            )
+            if len(merged) < 25:
+                return 1.0
+            merged["ratio"] = merged["close_eth"] / merged["close_btc"].replace(0, 1e-9)
+            merged["ema20"] = ta.EMA(merged["ratio"], timeperiod=20)
+            merged["eth_weaker"] = (merged["ratio"] < merged["ema20"]).shift(1)
+            df = merged
+            if self._is_backtest():
+                self._ratio_cache = df
+
+        ts = pd.Timestamp(current_time)
+        if df["date"].dt.tz is not None and ts.tzinfo is None:
+            ts = ts.tz_localize(df["date"].dt.tz)
+        sub = df[df["date"] <= ts]
+        if len(sub) == 0 or pd.isna(sub["eth_weaker"].iloc[-1]):
+            return 1.0
+
+        eth_weaker = bool(sub["eth_weaker"].iloc[-1])
+        if side == "short":
+            return (1.25 if eth_weaker else 0.75) if pair == "ETH/USDT:USDT" else (0.75 if eth_weaker else 1.25)
+        else:
+            return (0.75 if eth_weaker else 1.25) if pair == "ETH/USDT:USDT" else (1.25 if eth_weaker else 0.75)
+
     def custom_stake_amount(
         self,
         pair: str,
@@ -180,6 +222,10 @@ class HumanBiasExecutionStrategy(IStrategy):
             desired_layers = 0.3 if is_mstr else 0.5
         else:
             desired_layers = base_layers
+
+        # V11：对 BTC/ETH 主趋势单应用 ETH/BTC 相对强弱动态配权
+        if not (entry_tag and entry_tag.startswith("range_box_")):
+            desired_layers *= self._get_eth_btc_tilt(pair, side, current_time)
 
         remaining_layers = max(0.0, self._get_global_max_layers() - self._get_portfolio_used_layers())
         layers = min(desired_layers, remaining_layers)

@@ -40,9 +40,12 @@ HTML_PAGE = """<!DOCTYPE html>
 </head>
 <body>
 <div class="wrap">
-  <h1>Gate 组合控制台 · BTC / ETH / 黄金(XAU)</h1>
-  <div class="sub">1 层 = 1倍总本金名义仓位；三标的合计严格不超过全局总层数上限</div>
-  <input id="token" type="password" placeholder="输入控制口令 (默认 ChangeMe123!)" />
+  <h1>Gate 组合控制台 · BTC / ETH / 黄金 / MSTR / QQQ</h1>
+  <div class="sub">1 层 = 1倍总本金名义仓位；五标的合计严格不超过全局总层数上限</div>
+  <div style="display:flex;gap:8px;margin-bottom:10px">
+    <input id="token" type="password" style="margin-bottom:0" placeholder="输入控制口令 (默认 ChangeMe123!)" onkeydown="if(event.key==='Enter'){localStorage.setItem('bias_token',this.value);load();}" />
+    <button style="white-space:nowrap;padding:8px 16px" onclick="localStorage.setItem('bias_token',document.getElementById('token').value);load();">解锁</button>
+  </div>
   <div id="msg"></div>
   <div id="global-box"></div>
   <div id="list"></div>
@@ -67,7 +70,7 @@ HTML_PAGE = """<!DOCTYPE html>
     document.getElementById('global-box').innerHTML = `
       <div class="card global">
         <div class="row" style="margin-bottom:0">
-          <span class="pair">全局组合总层数上限（三标的合计）</span>
+          <span class="pair">全局组合总层数上限（五标的合计）</span>
           <input id="global_max" type="number" min="1" max="10" step="0.5" value="${gMax}" style="width:90px;margin-bottom:0" onchange="saveGlobal(Number(this.value))" />
         </div>
       </div>
