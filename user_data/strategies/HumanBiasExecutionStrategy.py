@@ -292,6 +292,8 @@ class HumanBiasExecutionStrategy(IStrategy):
 
         dataframe["swing_high"] = dataframe["high"].rolling(10).max()
         dataframe["swing_low"] = dataframe["low"].rolling(10).min()
+        # V23：牛市慢涨急跌专属宽结构低点（14 根 4H = 56h）
+        dataframe["swing_low_bull"] = dataframe["low"].rolling(14).min()
 
         hi4 = dataframe["high"].rolling(4).max()
         lo4 = dataframe["low"].rolling(4).min()
@@ -349,6 +351,7 @@ class HumanBiasExecutionStrategy(IStrategy):
         # 4H 结构止损线 & 斐波那契
         dataframe["struct_sl_short"] = dataframe["swing_high_4h"] * 1.003
         dataframe["struct_sl_long"] = dataframe["swing_low_4h"] * 0.997
+        dataframe["struct_sl_long_bull"] = dataframe["swing_low_bull_4h"] * 0.997
 
         range_4h = (dataframe["swing_high_4h"] - dataframe["swing_low_4h"]).clip(lower=1e-6)
         dataframe["fib_382_short"] = dataframe["swing_low_4h"] + range_4h * 0.382
@@ -457,7 +460,9 @@ class HumanBiasExecutionStrategy(IStrategy):
         max_sl_dist = 0.085 if is_mstr else 0.065
 
         if self._is_backtest():
-            allow_long = (dataframe["ema20_4h"] > dataframe["ema52_4h"]) & (dataframe["close"] > dataframe["ema20_1d"])
+            allow_long = (dataframe["ema20_4h"] > dataframe["ema52_4h"]) & (
+                dataframe["close"] > (dataframe["ema20_1d"] * 1.010)
+            )
             allow_short = (dataframe["ema20_4h"] < dataframe["ema52_4h"]) & (dataframe["close"] < dataframe["ema20_1d"])
         else:
             bias = self._get_pair_config(pair)["bias"]
@@ -716,38 +721,68 @@ class HumanBiasExecutionStrategy(IStrategy):
 
         max_cap = 0.085 if pair.startswith("MSTR") else 0.070
         stop_dist_price = max_cap
+        last = None
 
         if self.dp:
             df, _ = self.dp.get_analyzed_dataframe(pair, self.timeframe)
             if len(df) > 0:
                 last = df.iloc[-1]
-                if trade.is_short:
-                    struct_sl = float(last["struct_sl_short"])
-                    if struct_sl > current_rate:
-                        stop_dist_price = min(max_cap, (struct_sl - current_rate) / current_rate)
-                    else:
-                        stop_dist_price = 0.002
+
+        # === 分支 1：空头引擎（V15d 保持 100% 不动） ===
+        if trade.is_short:
+            if last is not None:
+                struct_sl = float(last["struct_sl_short"])
+                if struct_sl > current_rate:
+                    stop_dist_price = min(max_cap, (struct_sl - current_rate) / current_rate)
                 else:
-                    struct_sl = float(last["struct_sl_long"])
-                    if struct_sl < current_rate:
-                        stop_dist_price = min(max_cap, (current_rate - struct_sl) / current_rate)
-                    else:
-                        stop_dist_price = 0.002
+                    stop_dist_price = 0.002
 
-        if price_move >= 0.035:
-            breakeven_dist = max(0.002, price_move - 0.003)
-            stop_dist_price = min(stop_dist_price, breakeven_dist)
+            if price_move >= 0.035:
+                breakeven_dist = max(0.002, price_move - 0.003)
+                stop_dist_price = min(stop_dist_price, breakeven_dist)
 
-        # V12：大额浮盈（标的 >= +4.0%）时，若 12H MACD 动能衰竭（无法继续死叉/金叉加速），
-        # 自动收紧追踪止盈至 1.8%，防大额利润回吐至 12H 归零轴
-        if price_move >= 0.040 and self.dp:
-            df, _ = self.dp.get_analyzed_dataframe(pair, self.timeframe)
-            if len(df) > 0:
-                last = df.iloc[-1]
-                exhausted = (trade.is_short and bool(last.get("bear_exhaust_12h_4h", False))) or (
-                    (not trade.is_short) and bool(last.get("bull_exhaust_12h_4h", False))
-                )
-                if exhausted:
-                    stop_dist_price = min(stop_dist_price, 0.018)
+            if price_move >= 0.040 and last is not None and bool(last.get("bear_exhaust_12h_4h", False)):
+                stop_dist_price = min(stop_dist_price, 0.018)
+
+            return -(max(0.002, stop_dist_price) * lev)
+
+        # === 分支 2：多头双态自适应引擎（V23：自动识别“真牛市主多” vs “熊市一步三回头反弹多”） ===
+        ema20_1d = last.get("ema20_1d") if last is not None else None
+        is_bull_regime = pd.notna(ema20_1d) and (current_rate >= float(ema20_1d) * 1.010)
+
+        if is_bull_regime:
+            # 2A. 真牛市主多（V22b）：宽结构低点(14根4H)抗插针 + 保本 4.5% + 12H 衰竭收紧 3.0%(@6%)
+            bull_cap = 0.085 if pair.startswith("MSTR") else 0.075
+            stop_dist_price = bull_cap
+            if last is not None:
+                struct_sl = float(last.get("struct_sl_long_bull", last["struct_sl_long"]))
+                if struct_sl < current_rate:
+                    stop_dist_price = min(bull_cap, (current_rate - struct_sl) / current_rate)
+                else:
+                    stop_dist_price = 0.002
+
+            if price_move >= 0.045:
+                breakeven_dist = max(0.002, price_move - 0.003)
+                stop_dist_price = min(stop_dist_price, breakeven_dist)
+
+            if price_move >= 0.060 and last is not None and bool(last.get("bull_exhaust_12h_4h", False)):
+                stop_dist_price = min(stop_dist_price, 0.030)
+        else:
+            # 2B. 熊市逆势反弹多（一步三回头专防模式）：紧结构(10根4H) + 2.0%快保本 + 4.0%起 1.5%紧追踪落袋
+            if last is not None:
+                struct_sl = float(last["struct_sl_long"])
+                if struct_sl < current_rate:
+                    stop_dist_price = min(max_cap, (current_rate - struct_sl) / current_rate)
+                else:
+                    stop_dist_price = 0.002
+
+            if price_move >= 0.020:
+                breakeven_dist = max(0.002, price_move - 0.003)
+                stop_dist_price = min(stop_dist_price, breakeven_dist)
+
+            if price_move >= 0.040:
+                stop_dist_price = min(stop_dist_price, 0.015)
+            elif price_move >= 0.028 and last is not None and bool(last.get("bull_exhaust_12h_4h", False)):
+                stop_dist_price = min(stop_dist_price, 0.015)
 
         return -(max(0.002, stop_dist_price) * lev)
