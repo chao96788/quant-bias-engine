@@ -2,6 +2,7 @@ import json
 import os
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -132,14 +133,19 @@ def get_all_waves(force: bool = False):
     if (not force) and WAVE_CACHE["data"] and (now - WAVE_CACHE["ts"] < WAVE_CACHE_TTL):
         return WAVE_CACHE["data"]
     bias_data = read_bias()
-    res = {}
-    for pair in bias_data.keys():
-        if pair == "_global":
-            continue
+    pairs = [p for p in bias_data.keys() if p != "_global"]
+
+    def _run(pair):
         try:
-            res[pair] = analyze_wave(pair)
+            return pair, analyze_wave(pair)
         except Exception as e:
-            res[pair] = {"ok": False, "error": str(e)}
+            return pair, {"ok": False, "error": str(e)}
+
+    res = {}
+    with ThreadPoolExecutor(max_workers=5) as ex:
+        for pair, val in ex.map(_run, pairs):
+            res[pair] = val
+
     WAVE_CACHE["ts"] = now
     WAVE_CACHE["data"] = res
     return res
