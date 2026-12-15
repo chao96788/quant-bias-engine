@@ -226,10 +226,12 @@ class HumanBiasExecutionStrategy(IStrategy):
         # V11：对 BTC/ETH 主趋势单应用 ETH/BTC 相对强弱动态配权
         if not (entry_tag and entry_tag.startswith("range_box_")):
             desired_layers *= self._get_eth_btc_tilt(pair, side, current_time)
+            # V15d：带 1.5x 死区的极端波动风暴熔断缩层（绝不放大杠杆，仅在 >1.5x 10日波动中位数时平滑降仓至 0.55x）
+            desired_layers *= self._get_volatility_storm_scale(pair, current_time)
 
         remaining_layers = max(0.0, self._get_global_max_layers() - self._get_portfolio_used_layers())
         layers = min(desired_layers, remaining_layers)
-        if layers < 0.25:
+        if layers < 0.15:
             return 0.0
 
         equity = self._get_account_equity()
@@ -237,6 +239,36 @@ class HumanBiasExecutionStrategy(IStrategy):
         if min_stake:
             stake = max(stake, min_stake)
         return min(stake, max_stake)
+
+    def _get_volatility_storm_scale(self, pair: str, current_time: datetime) -> float:
+        """
+        V15d 极端波动风暴熔断缩层（零固定阈值、跨资产自适应、严格无未来函数）：
+        仅当标的 4H ATR% 超过自身过去 10 天（60 根 4H）中位数的 1.5 倍时，
+        才平滑缩减开仓层数（最低 0.55x）；正常趋势加速期（<= 1.5x）保持 1.0x 满层。
+        """
+        if not self.dp:
+            return 1.0
+        df, _ = self.dp.get_analyzed_dataframe(pair, self.timeframe)
+        if df is None or len(df) == 0 or "atr_pct_4h" not in df.columns:
+            return 1.0
+
+        ts = pd.Timestamp(current_time)
+        if df["date"].dt.tz is not None and ts.tzinfo is None:
+            ts = ts.tz_localize(df["date"].dt.tz)
+        sub = df[df["date"] <= ts]
+        if len(sub) == 0:
+            return 1.0
+
+        atr_pct = sub["atr_pct_4h"].iloc[-1]
+        med = sub["atr_pct_med_4h"].iloc[-1]
+        if pd.isna(atr_pct) or pd.isna(med) or float(atr_pct) <= 1e-6 or float(med) <= 1e-6:
+            return 1.0
+
+        deadzone = 1.5
+        ratio = float(atr_pct) / float(med)
+        if ratio <= deadzone:
+            return 1.0
+        return max(0.55, deadzone / ratio)
 
     @informative("1d")
     def populate_indicators_1d(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
@@ -248,6 +280,10 @@ class HumanBiasExecutionStrategy(IStrategy):
         dataframe["ema20"] = ta.EMA(dataframe, timeperiod=20)
         dataframe["ema52"] = ta.EMA(dataframe, timeperiod=52)
         dataframe["atr"] = ta.ATR(dataframe, timeperiod=14)
+        # V15d：4H 标准化波动率及其 10 天滚动中位数（严格 shift(1) 防未来函数）
+        atr_pct = dataframe["atr"] / dataframe["close"].replace(0, 1e-9)
+        dataframe["atr_pct"] = atr_pct.shift(1)
+        dataframe["atr_pct_med"] = atr_pct.rolling(60, min_periods=20).median().shift(1)
 
         macd = ta.MACD(dataframe, fastperiod=12, slowperiod=26, signalperiod=9)
         dataframe["macd"] = macd["macd"]
