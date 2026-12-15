@@ -6,35 +6,42 @@
     "bias": "NEUTRAL",
     "initial_layers": 1.0,
     "add_layers": 0.5,
-    "max_layers": 3.0,
-    "note": "观望：等待 12H 归零轴/新方向确认"
+    "max_layers": 2.0,
+    "note": "全空仓观望，等待高位做空"
   },
   "ETH/USDT:USDT": {
     "bias": "NEUTRAL",
     "initial_layers": 1.0,
     "add_layers": 0.5,
     "max_layers": 2.0,
-    "note": "观望：ETH 12H 无法死叉向下，防诱空回抽"
+    "note": "全空仓观望，等待高位做空"
+  },
+  "SOL/USDT:USDT": {
+    "bias": "NEUTRAL",
+    "initial_layers": 1.0,
+    "add_layers": 0.5,
+    "max_layers": 2.0,
+    "note": "全空仓观望，等待高位做空"
   },
   "XAU/USDT:USDT": {
     "bias": "NEUTRAL",
     "initial_layers": 1.0,
     "add_layers": 0.5,
     "max_layers": 1.5,
-    "note": "观望"
+    "note": "黄金观望"
   },
   "MSTR/USDT:USDT": {
     "bias": "NEUTRAL",
     "initial_layers": 0.5,
-    "add_layers": 0.5,
-    "max_layers": 1.5,
-    "note": "观望"
+    "add_layers": 0.3,
+    "max_layers": 1.0,
+    "note": "微策略观望，等待高位做空"
   },
   "QQQ/USDT:USDT": {
     "bias": "NEUTRAL",
     "initial_layers": 1.0,
     "add_layers": 0.5,
     "max_layers": 2.0,
-    "note": "观望"
+    "note": "纳指观望"
   }
 }

@@ -150,7 +150,7 @@ def get_all_waves(force: bool = False):
             return pair, {"ok": False, "error": str(e)}
 
     res = {}
-    with ThreadPoolExecutor(max_workers=5) as ex:
+    with ThreadPoolExecutor(max_workers=6) as ex:
         for pair, val in ex.map(_run, pairs):
             res[pair] = val
 
