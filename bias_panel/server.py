@@ -1,5 +1,8 @@
 import json
 import os
+import time
+import urllib.request
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
@@ -7,20 +10,155 @@ from urllib.parse import urlparse
 BIAS_FILE = Path("/data/bias.json")
 TOKEN = os.environ.get("BIAS_PANEL_TOKEN", "ChangeMe123!")
 
+WAVE_CACHE = {"ts": 0.0, "data": {}}
+WAVE_CACHE_TTL = 900  # 15 分钟缓存
+
+
+def pair_to_gate_contract(pair: str) -> str:
+    return pair.split(":")[0].replace("/", "_")
+
+
+def fetch_gate_1d_candles(contract: str, limit: int = 120):
+    url = f"https://api.gateio.ws/api/v4/futures/usdt/candlesticks?contract={contract}&interval=1d&limit={limit}"
+    req = urllib.request.Request(url, headers={"User-Agent": "QuantBiasEngine/1.0"})
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        raw = json.loads(resp.read().decode("utf-8"))
+    candles = []
+    for item in raw:
+        dt = datetime.fromtimestamp(int(item["t"]), tz=timezone.utc).strftime("%m-%d")
+        candles.append({
+            "date": dt,
+            "open": float(item["o"]),
+            "high": float(item["h"]),
+            "low": float(item["l"]),
+            "close": float(item["c"]),
+        })
+    return candles
+
+
+def compute_zigzag(candles, pct: float):
+    if len(candles) < 5:
+        return []
+    pivots = []
+    direction = 0
+    last_idx = 0
+    last_price = candles[0]["close"]
+
+    for i in range(1, len(candles)):
+        h = candles[i]["high"]
+        l = candles[i]["low"]
+        if direction == 0:
+            if h >= last_price * (1.0 + pct):
+                pivots.append(("L", candles[last_idx]["date"], last_price))
+                direction, last_idx, last_price = 1, i, h
+            elif l <= last_price * (1.0 - pct):
+                pivots.append(("H", candles[last_idx]["date"], last_price))
+                direction, last_idx, last_price = -1, i, l
+        elif direction == 1:
+            if h > last_price:
+                last_idx, last_price = i, h
+            elif l <= last_price * (1.0 - pct):
+                pivots.append(("H", candles[last_idx]["date"], last_price))
+                direction, last_idx, last_price = -1, i, l
+        else:
+            if l < last_price:
+                last_idx, last_price = i, l
+            elif h >= last_price * (1.0 + pct):
+                pivots.append(("L", candles[last_idx]["date"], last_price))
+                direction, last_idx, last_price = 1, i, h
+
+    pivots.append(("H" if direction == 1 else "L", candles[last_idx]["date"], last_price))
+    return pivots
+
+
+def analyze_wave(pair: str):
+    contract = pair_to_gate_contract(pair)
+    # 传统低波动标的（黄金、纳指）使用 3.5% 日线拐点，加密与高 Beta MSTR 使用 8% 拐点
+    pct = 0.035 if pair.startswith(("XAU", "QQQ")) else 0.08
+    candles = fetch_gate_1d_candles(contract, limit=120)
+    if len(candles) < 10:
+        return {"ok": False, "error": "K线不足"}
+    last_close = candles[-1]["close"]
+    pivs = compute_zigzag(candles, pct=pct)
+    if len(pivs) < 3:
+        return {"ok": False, "error": "暂未形成明显日线三浪结构", "last": last_close}
+
+    # 优先取最近一组已成型的三拐点 (A -> B -> C)
+    for k in range(len(pivs) - 1, 1, -1):
+        pA, pB, pC = pivs[k - 2], pivs[k - 1], pivs[k]
+        if pA[0] == "H" and pB[0] == "L" and pC[0] == "H":
+            w1 = pA[2] - pB[2]
+            t1 = max(0.0, pC[2] - 1.000 * w1)
+            t2 = max(0.0, pC[2] - 1.272 * w1)
+            t3 = max(0.0, pC[2] - 1.618 * w1)
+            return {
+                "ok": True,
+                "dir": "DOWN",
+                "pct": pct,
+                "last": last_close,
+                "A": {"date": pA[1], "price": pA[2]},
+                "B": {"date": pB[1], "price": pB[2]},
+                "C": {"date": pC[1], "price": pC[2]},
+                "t1": t1,
+                "t2": t2,
+                "t3": t3,
+                "invalid": pC[2],
+                "invalidated": last_close > pC[2],
+            }
+        if pA[0] == "L" and pB[0] == "H" and pC[0] == "L":
+            w1 = pB[2] - pA[2]
+            t1 = pC[2] + 1.000 * w1
+            t2 = pC[2] + 1.272 * w1
+            t3 = pC[2] + 1.618 * w1
+            return {
+                "ok": True,
+                "dir": "UP",
+                "pct": pct,
+                "last": last_close,
+                "A": {"date": pA[1], "price": pA[2]},
+                "B": {"date": pB[1], "price": pB[2]},
+                "C": {"date": pC[1], "price": pC[2]},
+                "t1": t1,
+                "t2": t2,
+                "t3": t3,
+                "invalid": pC[2],
+                "invalidated": last_close < pC[2],
+            }
+    return {"ok": False, "error": "未匹配到标准 A->B->C 浪型", "last": last_close}
+
+
+def get_all_waves(force: bool = False):
+    now = time.time()
+    if (not force) and WAVE_CACHE["data"] and (now - WAVE_CACHE["ts"] < WAVE_CACHE_TTL):
+        return WAVE_CACHE["data"]
+    bias_data = read_bias()
+    res = {}
+    for pair in bias_data.keys():
+        if pair == "_global":
+            continue
+        try:
+            res[pair] = analyze_wave(pair)
+        except Exception as e:
+            res[pair] = {"ok": False, "error": str(e)}
+    WAVE_CACHE["ts"] = now
+    WAVE_CACHE["data"] = res
+    return res
+
+
 HTML_PAGE = """<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Freqtrade 多标的组合控制台</title>
+<title>Freqtrade 多标的组合与波浪控制台</title>
 <style>
   body { font-family: system-ui, -apple-system, sans-serif; background: #0d1117; color: #e6edf3; margin: 0; padding: 16px; }
-  .wrap { max-width: 560px; margin: 0 auto; }
+  .wrap { max-width: 600px; margin: 0 auto; }
   h1 { font-size: 20px; margin-bottom: 6px; }
-  .sub { color: #8b949e; font-size: 13px; margin-bottom: 16px; }
+  .sub { color: #8b949e; font-size: 13px; margin-bottom: 14px; }
   .card { background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 14px; margin-bottom: 14px; }
   .global { border-color: #388bfd; background: #131c2e; }
-  .row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+  .row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 8px; }
   .pair { font-weight: 700; font-size: 16px; }
   .badge { padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
   .LONG { background: #133925; color: #3fb950; }
@@ -35,16 +173,27 @@ HTML_PAGE = """<!DOCTYPE html>
   .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
   .field label { display: block; font-size: 11px; color: #8b949e; margin-bottom: 4px; }
   .field input { margin-bottom: 0; }
+  .wave-box { margin-top: 12px; padding-top: 10px; border-top: 1px dashed #30363d; font-size: 12px; color: #c9d1d9; }
+  .wave-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+  .wave-tag { font-weight: 700; padding: 2px 8px; border-radius: 6px; font-size: 11px; }
+  .wave-down { background: #3d1419; color: #ff7b72; }
+  .wave-up { background: #133925; color: #3fb950; }
+  .wave-targets { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; margin-top: 6px; }
+  .wt { background: #0d1117; border: 1px solid #21262d; border-radius: 6px; padding: 6px; text-align: center; }
+  .wt small { display: block; color: #8b949e; font-size: 10px; }
+  .wt b { color: #79c0ff; font-size: 13px; }
+  .warn { color: #f85149; font-weight: 700; margin-top: 6px; }
   #msg { font-size: 13px; color: #58a6ff; min-height: 20px; margin-bottom: 10px; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>Gate 组合控制台 · BTC / ETH / 黄金 / MSTR / QQQ</h1>
-  <div class="sub">1 层 = 1倍总本金名义仓位；五标的合计严格不超过全局总层数上限</div>
+  <div class="sub">1 层 = 1倍总本金名义仓位；内置日线自动波浪目标雷达（ZigZag + 斐波那契扩展）</div>
   <div style="display:flex;gap:8px;margin-bottom:10px">
     <input id="token" type="password" style="margin-bottom:0" placeholder="输入控制口令 (默认 ChangeMe123!)" onkeydown="if(event.key==='Enter'){localStorage.setItem('bias_token',this.value);load();}" />
-    <button style="white-space:nowrap;padding:8px 16px" onclick="localStorage.setItem('bias_token',document.getElementById('token').value);load();">解锁</button>
+    <button style="white-space:nowrap;padding:8px 14px" onclick="localStorage.setItem('bias_token',document.getElementById('token').value);load();">解锁</button>
+    <button style="white-space:nowrap;padding:8px 12px" onclick="load(true)">刷新波浪</button>
   </div>
   <div id="msg"></div>
   <div id="global-box"></div>
@@ -58,7 +207,36 @@ HTML_PAGE = """<!DOCTYPE html>
     load();
   });
 
-  async function load() {
+  function fmt(v) {
+    if (v === null || v === undefined) return '-';
+    return v >= 1000 ? v.toFixed(1) : v.toFixed(2);
+  }
+
+  function renderWaveHtml(w) {
+    if (!w) return '<div class="wave-box" style="color:#8b949e">波浪测算加载中...</div>';
+    if (!w.ok) return `<div class="wave-box" style="color:#8b949e">日线波浪雷达：${w.error || '暂无数据'}</div>`;
+    const isDown = w.dir === 'DOWN';
+    const cls = isDown ? 'wave-down' : 'wave-up';
+    const dirLabel = isDown ? '日线下跌浪 (A→B→C)' : '日线上涨浪 (A→B→C)';
+    const invWarn = w.invalidated ? `<div class="warn">⚠️ 现价 ${fmt(w.last)} 已突破失效位 C(${fmt(w.invalid)})，注意复核大方向！</div>` : '';
+    return `
+      <div class="wave-box">
+        <div class="wave-head">
+          <span class="wave-tag ${cls}">${dirLabel}</span>
+          <span style="color:#8b949e">现价 ${fmt(w.last)} | 失效位 C: <b>${fmt(w.invalid)}</b></span>
+        </div>
+        <div style="color:#8b949e;font-size:11px">拐点：A(${w.A.date}) ${fmt(w.A.price)} → B(${w.B.date}) ${fmt(w.B.price)} → C(${w.C.date}) ${fmt(w.C.price)}</div>
+        <div class="wave-targets">
+          <div class="wt"><small>T1 等距 (1.0x)</small><b>${fmt(w.t1)}</b></div>
+          <div class="wt"><small>T2 强延伸 (1.272x)</small><b>${fmt(w.t2)}</b></div>
+          <div class="wt"><small>T3 黄金 (1.618x)</small><b>${fmt(w.t3)}</b></div>
+        </div>
+        ${invWarn}
+      </div>
+    `;
+  }
+
+  async function load(forceWave = false) {
     const res = await fetch('/api/bias', { headers: { 'X-Token': tokenInput.value } });
     if (res.status === 401) {
       document.getElementById('msg').textContent = '请输入正确的控制口令';
@@ -66,6 +244,12 @@ HTML_PAGE = """<!DOCTYPE html>
     }
     document.getElementById('msg').textContent = '';
     const data = await res.json();
+    let waves = {};
+    try {
+      const wres = await fetch('/api/waves' + (forceWave ? '?force=1' : ''), { headers: { 'X-Token': tokenInput.value } });
+      if (wres.ok) waves = await wres.json();
+    } catch (e) {}
+
     const gMax = (data._global && data._global.max_total_layers) ? data._global.max_total_layers : 10.0;
     document.getElementById('global-box').innerHTML = `
       <div class="card global">
@@ -111,6 +295,7 @@ HTML_PAGE = """<!DOCTYPE html>
             <input id="max_${id}" type="number" min="1" max="10" step="0.5" value="${maxL}" onchange="save('${pair}','${bias}','${id}')" />
           </div>
         </div>
+        ${renderWaveHtml(waves[pair])}
       `;
       list.appendChild(card);
     }
@@ -123,7 +308,7 @@ HTML_PAGE = """<!DOCTYPE html>
       body: JSON.stringify({ _global: true, max_total_layers })
     });
     if (res.ok) {
-      document.getElementById('msg').textContent = `已更新三标的合计总上限 -> ${max_total_layers} 层`;
+      document.getElementById('msg').textContent = `已更新五标的合计总上限 -> ${max_total_layers} 层`;
       load();
     }
   }
@@ -176,13 +361,18 @@ class Handler(BaseHTTPRequestHandler):
         return self.headers.get("X-Token", "") == TOKEN
 
     def do_GET(self):
-        path = urlparse(self.path).path
-        if path == "/":
+        parsed = urlparse(self.path)
+        if parsed.path == "/":
             self._send(200, HTML_PAGE, "text/html")
-        elif path == "/api/bias":
+        elif parsed.path == "/api/bias":
             if not self._auth():
                 return self._send(401, {"error": "unauthorized"})
             self._send(200, read_bias())
+        elif parsed.path == "/api/waves":
+            if not self._auth():
+                return self._send(401, {"error": "unauthorized"})
+            force = "force=1" in (parsed.query or "")
+            self._send(200, get_all_waves(force=force))
         else:
             self._send(404, {"error": "not found"})
 
