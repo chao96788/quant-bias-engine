@@ -5,3 +5,4 @@ user_data/*.sqlite*
 user_data/backtest_results/
 __pycache__/
 *.pyc
+user_data/equity_ath.json

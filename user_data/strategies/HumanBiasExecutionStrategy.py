@@ -68,6 +68,9 @@ class HumanBiasExecutionStrategy(IStrategy):
     _bias_cache: Dict[str, Any] = {}
     _bias_mtime: float = 0.0
     _ratio_cache: Optional[pd.DataFrame] = None
+    _equity_ath: float = 0.0
+    _dd_throttled: bool = False
+    _ath_loaded: bool = False
 
     def _load_bias_map(self) -> Dict[str, Any]:
         if not BIAS_FILE.exists():
@@ -228,6 +231,8 @@ class HumanBiasExecutionStrategy(IStrategy):
             desired_layers *= self._get_eth_btc_tilt(pair, side, current_time)
             # V15d：带 1.5x 死区的极端波动风暴熔断缩层（绝不放大杠杆，仅在 >1.5x 10日波动中位数时平滑降仓至 0.55x）
             desired_layers *= self._get_volatility_storm_scale(pair, current_time)
+            # V24a：净值曲线回撤减速器（距高水位回撤 >= 10% 降速至 0.60x，修复至 <= 5% 恢复满仓）
+            desired_layers *= self._get_dd_throttle_scale()
 
         remaining_layers = max(0.0, self._get_global_max_layers() - self._get_portfolio_used_layers())
         layers = min(desired_layers, remaining_layers)
@@ -239,6 +244,50 @@ class HumanBiasExecutionStrategy(IStrategy):
         if min_stake:
             stake = max(stake, min_stake)
         return min(stake, max_stake)
+
+    def _get_dd_throttle_scale(self) -> float:
+        """
+        V24a 净值曲线回撤减速器（组合级相关性风控）：
+        实盘持久化高水位至 user_data/equity_ath.json（重启不丢失），
+        当净值距高水位回撤 >= 10% 时自动降速至 0.60x，修复至 <= 5% 恢复 1.0x 满仓。
+        """
+        equity = self._get_account_equity()
+        ath_file = BIAS_FILE.parent / "equity_ath.json"
+
+        if (not self._is_backtest()) and (not self._ath_loaded):
+            self._ath_loaded = True
+            if ath_file.exists():
+                try:
+                    saved = json.loads(ath_file.read_text(encoding="utf-8"))
+                    self._equity_ath = float(saved.get("equity_ath", 0.0))
+                    self._dd_throttled = bool(saved.get("throttled", False))
+                except Exception:
+                    pass
+
+        changed = False
+        if equity > self._equity_ath:
+            self._equity_ath = equity
+            changed = True
+
+        if self._equity_ath > 0:
+            dd = (self._equity_ath - equity) / self._equity_ath
+            if dd >= 0.10 and not self._dd_throttled:
+                self._dd_throttled = True
+                changed = True
+            elif dd <= 0.05 and self._dd_throttled:
+                self._dd_throttled = False
+                changed = True
+
+        if changed and (not self._is_backtest()):
+            try:
+                ath_file.write_text(
+                    json.dumps({"equity_ath": round(self._equity_ath, 4), "throttled": self._dd_throttled}),
+                    encoding="utf-8",
+                )
+            except Exception:
+                pass
+
+        return 0.60 if self._dd_throttled else 1.0
 
     def _get_volatility_storm_scale(self, pair: str, current_time: datetime) -> float:
         """
