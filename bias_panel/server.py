@@ -21,20 +21,27 @@ def pair_to_gate_contract(pair: str) -> str:
 
 def fetch_gate_1d_candles(contract: str, limit: int = 120):
     url = f"https://api.gateio.ws/api/v4/futures/usdt/candlesticks?contract={contract}&interval=1d&limit={limit}"
-    req = urllib.request.Request(url, headers={"User-Agent": "QuantBiasEngine/1.0"})
-    with urllib.request.urlopen(req, timeout=8) as resp:
-        raw = json.loads(resp.read().decode("utf-8"))
-    candles = []
-    for item in raw:
-        dt = datetime.fromtimestamp(int(item["t"]), tz=timezone.utc).strftime("%m-%d")
-        candles.append({
-            "date": dt,
-            "open": float(item["o"]),
-            "high": float(item["h"]),
-            "low": float(item["l"]),
-            "close": float(item["c"]),
-        })
-    return candles
+    last_err = None
+    for _ in range(3):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "QuantBiasEngine/1.0"})
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+            candles = []
+            for item in raw:
+                dt = datetime.fromtimestamp(int(item["t"]), tz=timezone.utc).strftime("%m-%d")
+                candles.append({
+                    "date": dt,
+                    "open": float(item["o"]),
+                    "high": float(item["h"]),
+                    "low": float(item["l"]),
+                    "close": float(item["c"]),
+                })
+            return candles
+        except Exception as e:
+            last_err = e
+            time.sleep(0.5)
+    raise last_err
 
 
 def compute_zigzag(candles, pct: float):
@@ -84,9 +91,10 @@ def analyze_wave(pair: str):
     if len(pivs) < 3:
         return {"ok": False, "error": "暂未形成明显日线三浪结构", "last": last_close}
 
-    # 优先取最近一组已成型的三拐点 (A -> B -> C)
-    for k in range(len(pivs) - 1, 1, -1):
-        pA, pB, pC = pivs[k - 2], pivs[k - 1], pivs[k]
+    # 跳过最后一个尚未反转确认的末端实时点 pivs[-1]，取最近一组已确认成型的三拐点 (A -> B -> C)
+    confirmed = pivs[:-1] if len(pivs) >= 4 else pivs
+    for k in range(len(confirmed) - 1, 1, -1):
+        pA, pB, pC = confirmed[k - 2], confirmed[k - 1], confirmed[k]
         if pA[0] == "H" and pB[0] == "L" and pC[0] == "H":
             w1 = pA[2] - pB[2]
             t1 = max(0.0, pC[2] - 1.000 * w1)
