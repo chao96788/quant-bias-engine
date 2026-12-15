@@ -96,10 +96,11 @@ def analyze_wave(pair: str):
     for k in range(len(confirmed) - 1, 1, -1):
         pA, pB, pC = confirmed[k - 2], confirmed[k - 1], confirmed[k]
         if pA[0] == "H" and pB[0] == "L" and pC[0] == "H":
-            w1 = pA[2] - pB[2]
-            t1 = max(0.0, pC[2] - 1.000 * w1)
-            t2 = max(0.0, pC[2] - 1.272 * w1)
-            t3 = max(0.0, pC[2] - 1.618 * w1)
+            # V25a：对数波浪等比扩展目标（永不为负，严格满足反转坐标对称性）
+            ratio = pB[2] / max(pA[2], 1e-9)
+            t1 = pC[2] * (ratio ** 1.000)
+            t2 = pC[2] * (ratio ** 1.272)
+            t3 = pC[2] * (ratio ** 1.618)
             return {
                 "ok": True,
                 "dir": "DOWN",
@@ -115,10 +116,10 @@ def analyze_wave(pair: str):
                 "invalidated": last_close > pC[2],
             }
         if pA[0] == "L" and pB[0] == "H" and pC[0] == "L":
-            w1 = pB[2] - pA[2]
-            t1 = pC[2] + 1.000 * w1
-            t2 = pC[2] + 1.272 * w1
-            t3 = pC[2] + 1.618 * w1
+            ratio = pB[2] / max(pA[2], 1e-9)
+            t1 = pC[2] * (ratio ** 1.000)
+            t2 = pC[2] * (ratio ** 1.272)
+            t3 = pC[2] * (ratio ** 1.618)
             return {
                 "ok": True,
                 "dir": "UP",

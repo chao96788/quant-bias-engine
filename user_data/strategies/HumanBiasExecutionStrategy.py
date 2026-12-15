@@ -321,23 +321,26 @@ class HumanBiasExecutionStrategy(IStrategy):
 
     @informative("1d")
     def populate_indicators_1d(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
-        dataframe["ema20"] = ta.EMA(dataframe, timeperiod=20)
+        # V25a：对数坐标 EMA（满足 1/P 反转对称性）
+        log_c = np.log(dataframe["close"].clip(lower=1e-9))
+        dataframe["ema20"] = np.exp(ta.EMA(log_c, timeperiod=20))
         return dataframe
 
     @informative("4h")
     def populate_indicators_4h(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
-        dataframe["ema20"] = ta.EMA(dataframe, timeperiod=20)
-        dataframe["ema52"] = ta.EMA(dataframe, timeperiod=52)
+        log_c = np.log(dataframe["close"].clip(lower=1e-9))
+        dataframe["ema20"] = np.exp(ta.EMA(log_c, timeperiod=20))
+        dataframe["ema52"] = np.exp(ta.EMA(log_c, timeperiod=52))
         dataframe["atr"] = ta.ATR(dataframe, timeperiod=14)
         # V15d：4H 标准化波动率及其 10 天滚动中位数（严格 shift(1) 防未来函数）
         atr_pct = dataframe["atr"] / dataframe["close"].replace(0, 1e-9)
         dataframe["atr_pct"] = atr_pct.shift(1)
         dataframe["atr_pct_med"] = atr_pct.rolling(60, min_periods=20).median().shift(1)
 
-        macd = ta.MACD(dataframe, fastperiod=12, slowperiod=26, signalperiod=9)
-        dataframe["macd"] = macd["macd"]
-        dataframe["macdsignal"] = macd["macdsignal"]
-        dataframe["macdhist"] = macd["macdhist"]
+        m, ms, mh = ta.MACD(log_c, fastperiod=12, slowperiod=26, signalperiod=9)
+        dataframe["macd"] = m
+        dataframe["macdsignal"] = ms
+        dataframe["macdhist"] = mh
 
         dataframe["swing_high"] = dataframe["high"].rolling(10).max()
         dataframe["swing_low"] = dataframe["low"].rolling(10).min()
@@ -361,8 +364,9 @@ class HumanBiasExecutionStrategy(IStrategy):
             .dropna()
         )
         if len(df_12h) >= 35:
-            macd_12h = ta.MACD(df_12h, fastperiod=12, slowperiod=26, signalperiod=9)
-            h12 = macd_12h["macdhist"]
+            log_c12 = np.log(df_12h["close"].clip(lower=1e-9))
+            _, _, h12_arr = ta.MACD(log_c12, fastperiod=12, slowperiod=26, signalperiod=9)
+            h12 = pd.Series(h12_arr, index=df_12h.index)
             df_12h["bear_exhaust_12h"] = (h12 < 0) & (h12 > h12.shift(1)) & (h12.shift(1) > h12.shift(2))
             df_12h["bull_exhaust_12h"] = (h12 > 0) & (h12 < h12.shift(1)) & (h12.shift(1) < h12.shift(2))
             # 严格 shift(1) 仅使用已完全收盘的 12H 柱体，防未来函数
@@ -384,31 +388,35 @@ class HumanBiasExecutionStrategy(IStrategy):
 
     @informative("1h")
     def populate_indicators_1h(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
-        dataframe["ema20"] = ta.EMA(dataframe, timeperiod=20)
+        log_c = np.log(dataframe["close"].clip(lower=1e-9))
+        dataframe["ema20"] = np.exp(ta.EMA(log_c, timeperiod=20))
         # 1H ADX：用于区分单边趋势市（> 25）与横盘震荡市（< 22）
         dataframe["adx"] = ta.ADX(dataframe, timeperiod=14)
         return dataframe
 
     def populate_indicators(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         dataframe["rsi"] = ta.RSI(dataframe, timeperiod=14)
-        dataframe["ema20"] = ta.EMA(dataframe, timeperiod=20)
+        log_c = np.log(dataframe["close"].clip(lower=1e-9))
+        dataframe["ema20"] = np.exp(ta.EMA(log_c, timeperiod=20))
         dataframe["atr"] = ta.ATR(dataframe, timeperiod=14)
         bollinger = ta.BBANDS(dataframe, timeperiod=20, nbdevup=2.0, nbdevdn=2.0)
         dataframe["bb_lower"] = bollinger["lowerband"]
         dataframe["bb_upper"] = bollinger["upperband"]
 
-        # 4H 结构止损线 & 斐波那契
+        # 4H 结构止损线 & V25a 对数坐标斐波那契（反转对称严格不变）
         dataframe["struct_sl_short"] = dataframe["swing_high_4h"] * 1.003
         dataframe["struct_sl_long"] = dataframe["swing_low_4h"] * 0.997
         dataframe["struct_sl_long_bull"] = dataframe["swing_low_bull_4h"] * 0.997
 
-        range_4h = (dataframe["swing_high_4h"] - dataframe["swing_low_4h"]).clip(lower=1e-6)
-        dataframe["fib_382_short"] = dataframe["swing_low_4h"] + range_4h * 0.382
-        dataframe["fib_500_short"] = dataframe["swing_low_4h"] + range_4h * 0.500
-        dataframe["fib_618_short"] = dataframe["swing_low_4h"] + range_4h * 0.618
-        dataframe["fib_382_long"] = dataframe["swing_high_4h"] - range_4h * 0.382
-        dataframe["fib_500_long"] = dataframe["swing_high_4h"] - range_4h * 0.500
-        dataframe["fib_618_long"] = dataframe["swing_high_4h"] - range_4h * 0.618
+        log_hi = np.log(dataframe["swing_high_4h"].clip(lower=1e-9))
+        log_lo = np.log(dataframe["swing_low_4h"].clip(lower=1e-9))
+        log_span = (log_hi - log_lo).clip(lower=1e-9)
+        dataframe["fib_382_short"] = np.exp(log_lo + log_span * 0.382)
+        dataframe["fib_500_short"] = np.exp(log_lo + log_span * 0.500)
+        dataframe["fib_618_short"] = np.exp(log_lo + log_span * 0.618)
+        dataframe["fib_382_long"] = np.exp(log_hi - log_span * 0.382)
+        dataframe["fib_500_long"] = np.exp(log_hi - log_span * 0.500)
+        dataframe["fib_618_long"] = np.exp(log_hi - log_span * 0.618)
 
         # 4H 多重共振打分（横盘箱体 + 4H EMA20/52 + 斐波那契 + 4H MACD）
         hit_box_short = (
