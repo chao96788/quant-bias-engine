@@ -10,7 +10,7 @@ services:
       - "./user_data:/freqtrade/user_data"
       - "./scripts:/freqtrade/scripts:ro"
     ports:
-      - "8080:8080"
+      - "18080:8080"
     command: >
       trade
       --logfile /freqtrade/user_data/logs/freqtrade.log
