@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import time
 import urllib.request
@@ -11,8 +12,15 @@ from urllib.parse import urlparse
 BIAS_FILE = Path("/data/bias.json")
 TOKEN = os.environ.get("BIAS_PANEL_TOKEN", "ChangeMe123!")
 
+AI_API_BASE = os.environ.get("AI_API_BASE", "http://host.docker.internal:3425/v1").rstrip("/")
+AI_API_KEY = os.environ.get("AI_API_KEY", "").strip()
+AI_MODEL = os.environ.get("AI_MODEL", "raccoon/sn-deepseek-v4-1-flash-1017-p").strip()
+AI_FALLBACK_MODEL = os.environ.get("AI_FALLBACK_MODEL", "workbuddy/deepseek-v4-pro").strip()
+
 WAVE_CACHE = {"ts": 0.0, "data": {}}
 WAVE_CACHE_TTL = 900  # 15 分钟缓存
+AI_CACHE = {"ts": 0.0, "data": None}
+AI_CACHE_TTL = 600  # 10 分钟缓存
 
 
 def pair_to_gate_contract(pair: str) -> str:
@@ -160,6 +168,178 @@ def get_all_waves(force: bool = False):
     return res
 
 
+def _fetch_gate_klines(contract: str, interval: str, limit: int = 80):
+    url = f"https://api.gateio.ws/api/v4/futures/usdt/candlesticks?contract={contract}&interval={interval}&limit={limit}"
+    req = urllib.request.Request(url, headers={"User-Agent": "QuantBiasEngine/1.0"})
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        raw = json.loads(resp.read().decode("utf-8"))
+    return [
+        {
+            "t": int(x["t"]),
+            "o": float(x["o"]),
+            "h": float(x["h"]),
+            "l": float(x["l"]),
+            "c": float(x["c"]),
+        }
+        for x in raw
+    ]
+
+
+def _ema_list(vals, period: int):
+    if not vals:
+        return []
+    k = 2.0 / (period + 1.0)
+    out = [vals[0]]
+    for v in vals[1:]:
+        out.append(v * k + out[-1] * (1.0 - k))
+    return out
+
+
+def _analyze_pair_4h_12h(pair: str):
+    contract = pair_to_gate_contract(pair)
+    k4 = _fetch_gate_klines(contract, "4h", limit=120)
+    if len(k4) < 60:
+        return {"pair": pair, "error": "K线不足"}
+    closes = [x["c"] for x in k4]
+    highs = [x["h"] for x in k4]
+    lows = [x["l"] for x in k4]
+    log_c = [math.log(max(c, 1e-9)) for c in closes]
+
+    ema20_4h = math.exp(_ema_list(log_c, 20)[-1])
+    ema52_4h = math.exp(_ema_list(log_c, 52)[-1])
+    last = closes[-1]
+    hi10 = max(highs[-10:])
+    lo10 = min(lows[-10:])
+    log_hi, log_lo = math.log(max(hi10, 1e-9)), math.log(max(lo10, 1e-9))
+    fib382 = math.exp(log_lo + 0.382 * (log_hi - log_lo))
+    fib618 = math.exp(log_lo + 0.618 * (log_hi - log_lo))
+
+    # 4H 合成 12H 对数 MACD 柱体（每 3 根 4H 取 1 根收盘）
+    c12 = [log_c[i] for i in range(2, len(log_c), 3)]
+    macd_12h_state = "数据不足"
+    if len(c12) >= 35:
+        e12 = _ema_list(c12, 12)
+        e26 = _ema_list(c12, 26)
+        dif = [a - b for a, b in zip(e12, e26)]
+        dea = _ema_list(dif, 9)
+        hist = [a - b for a, b in zip(dif, dea)]
+        h1, h2, h3 = hist[-4], hist[-3], hist[-2]  # 严格已收盘 12H 柱体
+        if h3 < 0 and h3 > h2 > h1:
+            macd_12h_state = "空头缩脚衰竭(防反抽)"
+        elif h3 < 0 and h3 < h2:
+            macd_12h_state = "空头放量加速"
+        elif h3 > 0 and h3 < h2 < h1:
+            macd_12h_state = "多头缩脚衰竭"
+        elif h3 > 0 and h3 > h2:
+            macd_12h_state = "多头放量加速"
+        else:
+            macd_12h_state = "零轴附近粘合震荡"
+
+    return {
+        "pair": pair,
+        "last": round(last, 2),
+        "vs_4h_ema20_pct": round((last / ema20_4h - 1.0) * 100.0, 2),
+        "vs_4h_ema52_pct": round((last / ema52_4h - 1.0) * 100.0, 2),
+        "4h_ema20": round(ema20_4h, 2),
+        "4h_ema52": round(ema52_4h, 2),
+        "log_fib382": round(fib382, 2),
+        "log_fib618": round(fib618, 2),
+        "4h_swing_hi": round(hi10, 2),
+        "4h_swing_lo": round(lo10, 2),
+        "12h_log_macd": macd_12h_state,
+    }
+
+
+def _call_deepseek(messages):
+    if not AI_API_KEY:
+        raise RuntimeError("未配置 AI_API_KEY，请在 .env 中填入 Magpie/DeepSeek 密钥")
+    models_to_try = [AI_MODEL]
+    if AI_FALLBACK_MODEL and AI_FALLBACK_MODEL != AI_MODEL:
+        models_to_try.append(AI_FALLBACK_MODEL)
+
+    last_err = None
+    for model in models_to_try:
+        try:
+            payload = json.dumps({
+                "model": model,
+                "messages": messages,
+                "temperature": 0.2,
+                "max_tokens": 900,
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                f"{AI_API_BASE}/chat/completions",
+                data=payload,
+                headers={
+                    "Authorization": f"Bearer {AI_API_KEY}",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            content = data["choices"][0]["message"]["content"].strip()
+            return model, content
+        except Exception as e:
+            last_err = f"{model}: {e}"
+    raise RuntimeError(last_err or "DeepSeek API 调用失败")
+
+
+def generate_ai_brief(force: bool = False):
+    now = time.time()
+    if (not force) and AI_CACHE["data"] and (now - AI_CACHE["ts"] < AI_CACHE_TTL):
+        return AI_CACHE["data"]
+
+    bias_data = read_bias()
+    core_pairs = [p for p in ("BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT", "MSTR/USDT:USDT") if p in bias_data]
+    waves = get_all_waves(force=False)
+
+    def _safe_4h(p):
+        try:
+            return _analyze_pair_4h_12h(p)
+        except Exception as e:
+            return {"pair": p, "error": str(e)}
+
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        snap = list(ex.map(_safe_4h, core_pairs))
+
+    # 组装精简结构化遥测发给 DeepSeek
+    telemetry = []
+    for item in snap:
+        p = item["pair"]
+        cfg = bias_data.get(p, {})
+        w = waves.get(p, {})
+        item["live_bias"] = cfg.get("bias", "NEUTRAL")
+        item["live_mode"] = cfg.get("mode", "SWING")
+        if w.get("ok"):
+            item["1d_wave"] = f"{w['dir']} T1={round(w['t1'],2)} invalid={round(w['invalid'],2)}"
+        telemetry.append(item)
+
+    sys_prompt = (
+        "你是顶级加密货币量化策略总监，专门为一个「人机协同对数坐标双核合约系统（V30）」提供辅助决策交叉验证。"
+        "系统有两个引擎：SWING(长线V25a，吃大趋势瀑布) 和 SCALP(短线V29a，84%胜率专打15m 2.5σ极端反抽回EMA20)。"
+        "请你严格基于用户提供的实时多周期对数坐标遥测数据，输出极度精炼、可直接执行的中文研判（不超过350字），必须包含以下4点：\n"
+        "1. 【当前市场体制】：明确判断属于单边熊 / 弱势调整 / 宽幅震荡 / 真牛市。\n"
+        "2. 【推荐组合配置】：明确建议 SHORT+SWING / SHORT+SCALP / LONG+SCALP / NEUTRAL，并点评当前实盘配置是否合理。\n"
+        "3. 【核心多空分水岭】：点出 BTC、ETH、SOL 最关键的压力/反转失效价位。\n"
+        "4. 【12~24小时最大风险】：指出 12H MACD 衰竭反抽或突破风险。严禁废话，直击要点。"
+    )
+    user_prompt = f"当前 UTC 时间: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M')}\n实时多周期量化遥测 JSON:\n{json.dumps(telemetry, ensure_ascii=False)}"
+
+    model_used, brief = _call_deepseek([
+        {"role": "system", "content": sys_prompt},
+        {"role": "user", "content": user_prompt},
+    ])
+    res = {
+        "ok": True,
+        "model": model_used,
+        "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "brief": brief,
+    }
+    AI_CACHE["ts"] = now
+    AI_CACHE["data"] = res
+    return res
+
+
 HTML_PAGE = """<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -203,14 +383,21 @@ HTML_PAGE = """<!DOCTYPE html>
 </head>
 <body>
 <div class="wrap">
-  <h1>Gate 组合控制台 · BTC / ETH / 黄金 / MSTR / QQQ</h1>
-  <div class="sub">1 层 = 1倍总本金名义仓位；内置日线自动波浪目标雷达（ZigZag + 斐波那契扩展）</div>
+  <h1>Gate 组合控制台 · BTC / ETH / SOL / XAU / MSTR / QQQ</h1>
+  <div class="sub">V30 长短双核（SWING V25a / SCALP V29a）· 对数波浪雷达 · DeepSeek AI 交叉研判</div>
   <div style="display:flex;gap:8px;margin-bottom:10px">
     <input id="token" type="password" style="margin-bottom:0" placeholder="输入控制口令 (默认 ChangeMe123!)" onkeydown="if(event.key==='Enter'){localStorage.setItem('bias_token',this.value);load();}" />
     <button style="white-space:nowrap;padding:8px 14px" onclick="localStorage.setItem('bias_token',document.getElementById('token').value);load();">解锁</button>
     <button style="white-space:nowrap;padding:8px 12px" onclick="load(true)">刷新波浪</button>
   </div>
   <div id="msg"></div>
+  <div class="card" style="border-color:#8957e5;background:#161426">
+    <div class="row" style="margin-bottom:8px">
+      <span class="pair">🤖 DeepSeek AI 多周期交叉研判</span>
+      <button id="ai-btn" style="flex:0 0 auto;padding:6px 12px;background:#8957e5;border-color:#d2a8ff;color:#fff" onclick="askAI(true)">立即研判</button>
+    </div>
+    <div id="ai-box" style="font-size:12.5px;line-height:1.65;color:#c9d1d9;white-space:pre-wrap">点击「立即研判」，将实时 1D 对数波浪、4H 压力墙与 12H MACD 衰竭状态发给小浣熊 DeepSeek 生成辅助决策建议（仅参考，不自动下单）。</div>
+  </div>
   <div id="global-box"></div>
   <div id="list"></div>
 </div>
@@ -333,6 +520,28 @@ HTML_PAGE = """<!DOCTYPE html>
     }
   }
 
+  async function askAI(force = false) {
+    const box = document.getElementById('ai-box');
+    const btn = document.getElementById('ai-btn');
+    btn.disabled = true;
+    btn.textContent = '研判中...';
+    box.textContent = '正在拉取 Gate 实时 4H/12H/1D 对数遥测并请求 DeepSeek 分析...';
+    try {
+      const res = await fetch('/api/ai_brief' + (force ? '?force=1' : ''), { headers: { 'X-Token': tokenInput.value } });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        box.textContent = '研判失败：' + (data.error || res.status);
+      } else {
+        box.textContent = `[模型: ${data.model} · ${data.updated_at}]\n\n${data.brief}`;
+      }
+    } catch (e) {
+      box.textContent = '网络异常：' + e;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '重新研判';
+    }
+  }
+
   async function save(pair, bias, mode, id) {
     const initial_layers = Number(document.getElementById('init_' + id).value);
     const add_layers = Number(document.getElementById('add_' + id).value);
@@ -393,6 +602,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(401, {"error": "unauthorized"})
             force = "force=1" in (parsed.query or "")
             self._send(200, get_all_waves(force=force))
+        elif parsed.path == "/api/ai_brief":
+            if not self._auth():
+                return self._send(401, {"error": "unauthorized"})
+            force = "force=1" in (parsed.query or "")
+            try:
+                self._send(200, generate_ai_brief(force=force))
+            except Exception as e:
+                self._send(500, {"ok": False, "error": str(e)})
         else:
             self._send(404, {"error": "not found"})
 
