@@ -7,3 +7,4 @@ __pycache__/
 *.pyc
 user_data/equity_ath.json
 user_data/models/*.joblib*
+user_data/alerts.json

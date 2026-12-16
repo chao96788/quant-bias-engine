@@ -649,4 +649,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    try:
+        from notifier import start_notifier_daemon
+        start_notifier_daemon()
+    except Exception as e:
+        print(f"[server] notifier start err: {e}", flush=True)
     HTTPServer(("0.0.0.0", 8081), Handler).serve_forever()
