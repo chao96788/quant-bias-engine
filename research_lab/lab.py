@@ -12,13 +12,15 @@ BASE = 'HumanBiasExecutionStrategy'
 MODELS = [BASE, 'NoTilt', 'FreshTilt', 'TrendER']
 
 
-def prepare(exchange, scalp=False, data_root=SOURCE / 'data', *, stop_study=False):
+def prepare(exchange, scalp=False, data_root=SOURCE / 'data', *, stop_study=False, profit_study=False):
     run = ROOT / 'runs' / datetime.now().strftime('%Y%m%d-%H%M%S-%f')
     strategies = run / 'strategies'
     strategies.mkdir(parents=True)
     shutil.copy(SOURCE / 'strategies' / (BASE + '.py'), strategies)
     shutil.copy(ROOT / 'variants.py', strategies)
-    if stop_study:
+    if profit_study:
+        shutil.copy(ROOT / 'profit_variants.py', strategies)
+    if stop_study or profit_study:
         shutil.copy(ROOT / 'stop_variants.py', strategies)
     coins = ['BTC', 'ETH', 'SOL'] if scalp else ['BTC', 'ETH']
     pairs = [f'{coin}/USDT:USDT' for coin in coins]
