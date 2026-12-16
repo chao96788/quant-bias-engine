@@ -8,6 +8,7 @@ services:
       - .env
     volumes:
       - "./user_data:/freqtrade/user_data"
+      - "./scripts:/freqtrade/scripts:ro"
     ports:
       - "8080:8080"
     command: >

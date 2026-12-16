@@ -1,4 +1,5 @@
 import json
+import os
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -8,10 +9,16 @@ import pandas as pd
 import talib.abstract as ta
 from pandas import DataFrame
 
+try:
+    import joblib
+except Exception:
+    joblib = None
+
 from freqtrade.persistence import Trade
 from freqtrade.strategy import IStrategy, informative
 
 BIAS_FILE = Path("/freqtrade/user_data/bias.json")
+ML_MODEL_FILE = Path("/freqtrade/user_data/models/meta_rf_v33b.joblib")
 
 
 class HumanBiasExecutionStrategy(IStrategy):
@@ -71,6 +78,8 @@ class HumanBiasExecutionStrategy(IStrategy):
     _equity_ath: float = 0.0
     _dd_throttled: bool = False
     _ath_loaded: bool = False
+    _ml_bundle: Optional[Dict[str, Any]] = None
+    _ml_mtime: float = 0.0
 
     def _load_bias_map(self) -> Dict[str, Any]:
         if not BIAS_FILE.exists():
@@ -240,6 +249,9 @@ class HumanBiasExecutionStrategy(IStrategy):
             desired_layers *= self._get_volatility_storm_scale(pair, current_time)
             # V24a：净值曲线回撤减速器（距高水位回撤 >= 10% 降速至 0.60x，修复至 <= 5% 恢复满仓）
             desired_layers *= self._get_dd_throttle_scale()
+            # V33b：轻量级随机森林元标签防御性缩仓（仅作用于主趋势 SWING 单，绝不放大杠杆，弱信号缩至 0.50x）
+            if not (entry_tag and entry_tag.startswith("scalp_mr_")):
+                desired_layers *= self._get_ml_meta_scale(pair, side, entry_tag, current_time)
 
         remaining_layers = max(0.0, self._get_global_max_layers() - self._get_portfolio_used_layers())
         layers = min(desired_layers, remaining_layers)
@@ -326,6 +338,81 @@ class HumanBiasExecutionStrategy(IStrategy):
             return 1.0
         return max(0.55, deadzone / ratio)
 
+    def _load_ml_bundle(self) -> Optional[Dict[str, Any]]:
+        """热加载 V33b 轻量级随机森林元标签模型（按 mtime 自动重载，缺失或禁用时静默返回 None）。"""
+        if os.environ.get("V33_DISABLE_ML") == "1" or joblib is None or not ML_MODEL_FILE.exists():
+            return None
+        try:
+            mtime = ML_MODEL_FILE.stat().st_mtime
+            if self._ml_bundle is None or mtime != self._ml_mtime:
+                self._ml_bundle = joblib.load(ML_MODEL_FILE)
+                self._ml_mtime = mtime
+            return self._ml_bundle
+        except Exception:
+            return None
+
+    def _get_ml_meta_scale(self, pair: str, side: str, entry_tag: Optional[str], current_time: datetime) -> float:
+        """
+        V33b 防御性元标签缩仓器（毫秒级纯 CPU 推理，绝不放大杠杆）：
+        - 仅对主趋势 SWING 单生效，去方向特征（纯多周期市场结构打分）
+        - 预测胜率 p >= base_p：保持 1.00x 满层
+        - 预测胜率 p <  base_p：平滑缩仓至 max(0.50, p / base_p)
+        - 模型缺失、特征缺失或任何异常：无缝兜底返回 1.00x（退回原版 V25a）
+        """
+        bundle = self._load_ml_bundle()
+        if not bundle or not self.dp:
+            return 1.0
+        try:
+            df, _ = self.dp.get_analyzed_dataframe(pair, self.timeframe)
+            if df is None or len(df) == 0:
+                return 1.0
+
+            ts = pd.Timestamp(current_time)
+            if df["date"].dt.tz is not None and ts.tzinfo is None:
+                ts = ts.tz_localize(df["date"].dt.tz)
+            sub = df[df["date"] < ts] if self._is_backtest() else df[df["date"] <= ts]
+            if len(sub) == 0:
+                sub = df[df["date"] <= ts]
+            if len(sub) == 0:
+                return 1.0
+
+            r = sub.iloc[-1]
+            sgn = -1.0 if side == "short" else 1.0
+            log_c = float(np.log(max(float(r["close"]), 1e-9)))
+            log_e20_15m = float(np.log(max(float(r["ema20"]), 1e-9)))
+            log_e20_4h = float(np.log(max(float(r["ema20_4h"]), 1e-9)))
+            log_e52_4h = float(np.log(max(float(r["ema52_4h"]), 1e-9)))
+            atr_pct = float(r["atr_pct_4h"])
+            atr_med = float(r["atr_pct_med_4h"])
+
+            feat_map = {
+                "is_scout": 1.0 if (entry_tag and entry_tag.startswith("scout_")) else 0.0,
+                "log_ema_spread_4h": (log_e20_4h - log_e52_4h) * sgn,
+                "log_ema_slope_4h": float(r["log_ema20_slope_4h"]) * sgn,
+                "dist_ema20_15m": (log_c - log_e20_15m) * sgn,
+                "dist_ema20_4h": (log_c - log_e20_4h) * sgn,
+                "atr_ratio_4h": atr_pct / (atr_med + 1e-9),
+                "adx_1h": float(r["adx_1h"]),
+                "adx_4h": float(r["adx_4h"]),
+                "rsi_15m_s": (float(r["rsi"]) - 50.0) * sgn,
+                "rsi_4h_s": (float(r["rsi_4h"]) - 50.0) * sgn,
+                "macd_hist_4h_s": float(r["macdhist_4h"]) * sgn,
+                "macd_hist_12h_s": float(r["macdhist_12h_4h"]) * sgn,
+                "vol_ratio_15m": float(r["vol_ratio"]),
+                "body_ratio_15m": float(r["body_ratio"]),
+            }
+            cols = bundle["feature_cols"]
+            vals = [feat_map[c] for c in cols]
+            if any(pd.isna(v) or not np.isfinite(v) for v in vals):
+                return 1.0
+
+            x_df = pd.DataFrame([vals], columns=cols)
+            p = float(bundle["model"].predict_proba(x_df)[0, 1])
+            base_p = max(float(bundle.get("base_win_rate", 0.30)), 0.15)
+            return 1.0 if p >= base_p else max(0.50, p / base_p)
+        except Exception:
+            return 1.0
+
     @informative("1d")
     def populate_indicators_1d(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         # V25a：对数坐标 EMA（满足 1/P 反转对称性）
@@ -336,8 +423,12 @@ class HumanBiasExecutionStrategy(IStrategy):
     @informative("4h")
     def populate_indicators_4h(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         log_c = np.log(dataframe["close"].clip(lower=1e-9))
-        dataframe["ema20"] = np.exp(ta.EMA(log_c, timeperiod=20))
+        log_e20 = pd.Series(ta.EMA(log_c, timeperiod=20), index=dataframe.index)
+        dataframe["ema20"] = np.exp(log_e20)
         dataframe["ema52"] = np.exp(ta.EMA(log_c, timeperiod=52))
+        dataframe["log_ema20_slope"] = log_e20 - log_e20.shift(3)
+        dataframe["adx"] = ta.ADX(dataframe, timeperiod=14)
+        dataframe["rsi"] = ta.RSI(dataframe, timeperiod=14)
         dataframe["atr"] = ta.ATR(dataframe, timeperiod=14)
         # V15d：4H 标准化波动率及其 10 天滚动中位数（严格 shift(1) 防未来函数）
         atr_pct = dataframe["atr"] / dataframe["close"].replace(0, 1e-9)
@@ -379,14 +470,17 @@ class HumanBiasExecutionStrategy(IStrategy):
             # 严格 shift(1) 仅使用已完全收盘的 12H 柱体，防未来函数
             df_12h["bear_exhaust_12h"] = df_12h["bear_exhaust_12h"].shift(1).fillna(False)
             df_12h["bull_exhaust_12h"] = df_12h["bull_exhaust_12h"].shift(1).fillna(False)
-            aligned = df_12h[["bear_exhaust_12h", "bull_exhaust_12h"]].reindex(
+            df_12h["macdhist_12h"] = h12.shift(1)
+            aligned = df_12h[["bear_exhaust_12h", "bull_exhaust_12h", "macdhist_12h"]].reindex(
                 dataframe["date"], method="ffill"
-            ).fillna(False)
-            dataframe["bear_exhaust_12h"] = aligned["bear_exhaust_12h"].values
-            dataframe["bull_exhaust_12h"] = aligned["bull_exhaust_12h"].values
+            )
+            dataframe["bear_exhaust_12h"] = aligned["bear_exhaust_12h"].fillna(False).values
+            dataframe["bull_exhaust_12h"] = aligned["bull_exhaust_12h"].fillna(False).values
+            dataframe["macdhist_12h"] = aligned["macdhist_12h"].values
         else:
             dataframe["bear_exhaust_12h"] = False
             dataframe["bull_exhaust_12h"] = False
+            dataframe["macdhist_12h"] = np.nan
 
         dataframe["box_high"] = dataframe["box_high"].ffill().shift(1)
         dataframe["box_low"] = dataframe["box_low"].ffill().shift(1)
@@ -471,6 +565,8 @@ class HumanBiasExecutionStrategy(IStrategy):
         # 15m 破位先遣单特征
         bar_range = (dataframe["high"] - dataframe["low"]).replace(0, 1e-9)
         body_ratio = (dataframe["close"] - dataframe["open"]).abs() / bar_range
+        dataframe["body_ratio"] = body_ratio
+        dataframe["vol_ratio"] = dataframe["volume"] / (dataframe["volume"].rolling(20).mean() + 1e-9)
         valid_size = bar_range >= (dataframe["atr"] * 0.6)
 
         dataframe["prev_6_low"] = dataframe["low"].shift(1).rolling(6).min()
