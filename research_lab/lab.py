@@ -12,25 +12,26 @@ BASE = 'HumanBiasExecutionStrategy'
 MODELS = [BASE, 'NoTilt', 'FreshTilt', 'TrendER']
 
 
-def prepare(exchange):
+def prepare(exchange, scalp=False, data_root=SOURCE / 'data'):
     run = ROOT / 'runs' / datetime.now().strftime('%Y%m%d-%H%M%S-%f')
     strategies = run / 'strategies'
     strategies.mkdir(parents=True)
     shutil.copy(SOURCE / 'strategies' / (BASE + '.py'), strategies)
     shutil.copy(ROOT / 'variants.py', strategies)
-    pairs = ['BTC/USDT:USDT', 'ETH/USDT:USDT']
-    config = dict(timeframe='15m', dry_run=True, dry_run_wallet=100, stake_currency='USDT', stake_amount='unlimited',
-                  max_open_trades=2, trading_mode='futures', margin_mode='isolated', fee=0.0005,
+    coins = ['BTC', 'ETH', 'SOL'] if scalp else ['BTC', 'ETH']
+    pairs = [f'{coin}/USDT:USDT' for coin in coins]
+    config = dict(timeframe='15m', dry_run=True, dry_run_wallet=1000 if scalp else 100, stake_currency='USDT', stake_amount='unlimited',
+                  max_open_trades=len(pairs), trading_mode='futures', margin_mode='isolated', fee=0.0005,
                   exchange=dict(name=exchange, pair_whitelist=pairs), pairlists=[dict(method='StaticPairList')],
                   entry_pricing=dict(price_side='other', use_order_book=True),
                   exit_pricing=dict(price_side='other', use_order_book=True))
     (run / 'config.json').write_text(json.dumps(config, indent=2))
     data = run / 'data' / exchange / 'futures'
     data.mkdir(parents=True)
-    for coin in ['BTC', 'ETH']:
+    for coin in coins:
         for kind in ['15m-futures', '1h-futures', '4h-futures', '1d-futures', '1h-mark', '1h-funding_rate']:
             name = f'{coin}_USDT_USDT-{kind}.feather'
-            shutil.copy(SOURCE / 'data' / exchange / 'futures' / name, data)
+            shutil.copy(data_root / exchange / 'futures' / name, data)
     image = subprocess.check_output(['docker','image','inspect','freqtradeorg/freqtrade:stable','--format','{{.Id}}'], text=True).strip()
     hashes = {str(path.relative_to(run)): hashlib.sha256(path.read_bytes()).hexdigest()
               for path in run.rglob('*') if path.is_file()}
@@ -57,14 +58,18 @@ def main():
     parser.add_argument('--start', default='20261001')
     parser.add_argument('--end', default='20261212')
     parser.add_argument('--walk', action='store_true')
+    parser.add_argument('--scalp', action='store_true', help='Run the isolated SCALP baseline')
+    parser.add_argument('--data-root', type=Path, default=SOURCE / 'data')
     args = parser.parse_args()
+    if args.scalp and args.walk:
+        parser.error('--walk requires a model comparison')
     start, end = [datetime.strptime(value,'%Y%m%d') for value in (args.start,args.end)]
     if (end-start).days < (42 if args.walk else 1):
         parser.error('Invalid window length')
-    run, image = prepare(args.exchange)
+    run, image = prepare(args.exchange, args.scalp, args.data_root)
     print(run, flush=True)
     if not args.walk:
-        backtest(run, image, start, end, 'compare', MODELS)
+        backtest(run, image, start, end, 'compare', ['ScalpBaseline'] if args.scalp else MODELS)
     else:
         from report import winner
         while start + timedelta(days=42) <= end:

@@ -17,3 +17,30 @@ python lab.py --exchange binance --start 20261001 --end 20261212 --walk
 滚动模式训练 28 天，按净收益率减最大回撤率选第一名，测试未来 14 天，再前移 14 天。尾部不足整窗跳过。各窗重新初始化 100 USDT，不拼接资金曲线；曾被研究过的历史区间不能视为最终盲测。当前不含未来函数审计。压力测试基于原交易绝对盈亏，额外成本按双边名义仓位近似，不模拟重新下单或复利。
 
 `runs/时间戳/` 保留 config、策略与行情副本、SHA256 清单、镜像 ID、各窗命令、日志、ZIP、summary.csv 和 report.html。latest.html 仅在报告成功生成时更新。可用 `python report.py runs/时间戳` 重新生成完整实验报告。排错先看对应窗口 run.log。
+
+## 第一阶段 · SCALP 短线基准
+
+在 `research_lab` 目录运行。下例将公开行情缓存到独立目录，无需账户或 `.env`。已有完整行情时可跳过下载，省略 `--data-root` 则读取仓库的 `user_data/data`。
+
+```powershell
+$cache = (New-Item -ItemType Directory -Force runs/history).FullName
+foreach ($window in @('20260621-20261216', '20260908-20261216')) {
+    $frames = if ($window.StartsWith('202606')) { @('1h','4h','1d') } else { @('15m') }
+    docker run --rm -v "${cache}:/lab" freqtradeorg/freqtrade:stable download-data --userdir /lab --exchange gate --trading-mode futures --pairs BTC/USDT:USDT ETH/USDT:USDT SOL/USDT:USDT -t @frames --timerange $window
+    if ($LASTEXITCODE) { throw '行情下载失败' }
+}
+python lab.py --scalp --data-root runs/history/data --start 20260916 --end 20261215
+```
+
+日期为 UTC。Gate 本次返回的 15m 限制为最近 10,000 根，资金费率限制为 180 天。后续运行需滚动更新示例日期或使用归档。检查三币种的 15m、1h、4h、1d、标记价格和资金费率覆盖，给各周期预留至少 80 根预热 K 线。下载命令即使部分缺失也可能返回成功。
+
+`--scalp` 单独运行 ScalpBaseline，不参与 `--walk` 选优。初始 1,000 USDT，最多三个持仓，单边费率 0.05%。沿用原回测的机械方向（4h EMA20/52 和日线 EMA20 过滤），共用当前 SCALP 信号、仓位与退出逻辑。没有人工切换方向或人工退出。报告会逐笔核对方向与 `scalp_mr_long`、`scalp_mr_short` 标签。原有趋势对照仍使用默认命令。
+
+上述 90 天窗口实测 95 笔，69 胜，净收益 +8.48%，最大闭仓回撤 6.15%。这是当前代码的基准，未重建 V29a 原始 180 天交易记录。详见 `runs/<时间戳>/report.html`、`summary.csv` 和 `compare/` 的交易 ZIP。未做样本外或未来函数审计。
+
+离线信号测试（同一目录）
+
+```powershell
+$strategy = (Resolve-Path ../user_data/strategies).Path
+docker run --rm --network none -v "${PWD}:/lab:ro" -v "${strategy}:/strategy:ro" -w /lab -e PYTHONPATH=/strategy --entrypoint python freqtradeorg/freqtrade:stable -m unittest test_scalp
+```
