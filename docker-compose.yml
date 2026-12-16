@@ -1,6 +1,7 @@
 services:
   freqtrade:
     image: freqtradeorg/freqtrade:stable
+    init: true
     restart: unless-stopped
     container_name: freqtrade-gate
     env_file:
@@ -18,6 +19,7 @@ services:
 
   bias-panel:
     image: python:3.12-slim
+    init: true
     restart: unless-stopped
     container_name: freqtrade-bias-panel
     env_file:
