@@ -280,6 +280,7 @@ HTML_PAGE = """<!DOCTYPE html>
     for (const [pair, cfg] of Object.entries(data)) {
       if (pair === '_global') continue;
       const bias = (cfg.bias || 'NEUTRAL').toUpperCase();
+      const mode = (cfg.mode || 'SWING').toUpperCase();
       const initL = cfg.initial_layers ?? 1.0;
       const addL = cfg.add_layers ?? 0.5;
       const maxL = cfg.max_layers ?? 3.5;
@@ -289,25 +290,29 @@ HTML_PAGE = """<!DOCTYPE html>
       card.innerHTML = `
         <div class="row">
           <span class="pair">${pair}</span>
-          <span class="badge ${bias}">${bias} · 首${initL}层 / +${addL}层 / 单顶${maxL}层</span>
+          <span class="badge ${bias}">${bias} · ${mode==='SCALP'?'短线SCALP':'长线SWING'} · 首${initL}层 / +${addL}层 / 顶${maxL}层</span>
         </div>
         <div class="btns">
-          <button class="long ${bias==='LONG'?'active':''}" onclick="save('${pair}','LONG','${id}')">只做多 LONG</button>
-          <button class="neutral ${bias==='NEUTRAL'?'active':''}" onclick="save('${pair}','NEUTRAL','${id}')">观望 / 平仓</button>
-          <button class="short ${bias==='SHORT'?'active':''}" onclick="save('${pair}','SHORT','${id}')">只做空 SHORT</button>
+          <button class="long ${bias==='LONG'?'active':''}" onclick="save('${pair}','LONG','${mode}','${id}')">只做多 LONG</button>
+          <button class="neutral ${bias==='NEUTRAL'?'active':''}" onclick="save('${pair}','NEUTRAL','${mode}','${id}')">观望 / 平仓</button>
+          <button class="short ${bias==='SHORT'?'active':''}" onclick="save('${pair}','SHORT','${mode}','${id}')">只做空 SHORT</button>
+        </div>
+        <div class="btns" style="margin-top:-2px">
+          <button style="${mode==='SWING'?'background:#1f6feb;border-color:#58a6ff;color:#fff':''}" onclick="save('${pair}','${bias}','SWING','${id}')">📈 长线趋势 SWING (V25a)</button>
+          <button style="${mode==='SCALP'?'background:#8957e5;border-color:#d2a8ff;color:#fff':''}" onclick="save('${pair}','${bias}','SCALP','${id}')">⚡ 短线回归 SCALP (V29a)</button>
         </div>
         <div class="grid3">
           <div class="field">
             <label>首仓层数</label>
-            <input id="init_${id}" type="number" min="0.5" max="10" step="0.5" value="${initL}" onchange="save('${pair}','${bias}','${id}')" />
+            <input id="init_${id}" type="number" min="0.5" max="10" step="0.5" value="${initL}" onchange="save('${pair}','${bias}','${mode}','${id}')" />
           </div>
           <div class="field">
             <label>每次加仓(层)</label>
-            <input id="add_${id}" type="number" min="0.5" max="5" step="0.5" value="${addL}" onchange="save('${pair}','${bias}','${id}')" />
+            <input id="add_${id}" type="number" min="0.5" max="5" step="0.5" value="${addL}" onchange="save('${pair}','${bias}','${mode}','${id}')" />
           </div>
           <div class="field">
             <label>单标的上限(层)</label>
-            <input id="max_${id}" type="number" min="1" max="10" step="0.5" value="${maxL}" onchange="save('${pair}','${bias}','${id}')" />
+            <input id="max_${id}" type="number" min="1" max="10" step="0.5" value="${maxL}" onchange="save('${pair}','${bias}','${mode}','${id}')" />
           </div>
         </div>
         ${renderWaveHtml(waves[pair])}
@@ -328,17 +333,17 @@ HTML_PAGE = """<!DOCTYPE html>
     }
   }
 
-  async function save(pair, bias, id) {
+  async function save(pair, bias, mode, id) {
     const initial_layers = Number(document.getElementById('init_' + id).value);
     const add_layers = Number(document.getElementById('add_' + id).value);
     const max_layers = Number(document.getElementById('max_' + id).value);
     const res = await fetch('/api/bias', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Token': tokenInput.value },
-      body: JSON.stringify({ pair, bias, initial_layers, add_layers, max_layers })
+      body: JSON.stringify({ pair, bias, mode, initial_layers, add_layers, max_layers })
     });
     if (res.ok) {
-      document.getElementById('msg').textContent = `已更新 ${pair} -> ${bias} (首${initial_layers}层, +${add_layers}层, 单顶${max_layers}层)`;
+      document.getElementById('msg').textContent = `已更新 ${pair} -> ${bias} / ${mode} (首${initial_layers}层, +${add_layers}层, 单顶${max_layers}层)`;
       load();
     } else {
       document.getElementById('msg').textContent = '更新失败，请检查口令或参数范围';
@@ -407,6 +412,9 @@ class Handler(BaseHTTPRequestHandler):
 
         pair = payload.get("pair")
         bias = str(payload.get("bias", "NEUTRAL")).upper()
+        mode = str(payload.get("mode", "SWING")).upper()
+        if mode not in ("SWING", "SCALP"):
+            mode = "SWING"
         initial_layers = max(0.5, min(10.0, float(payload.get("initial_layers", 1.0))))
         add_layers = max(0.5, min(5.0, float(payload.get("add_layers", 0.5))))
         max_layers = max(initial_layers, min(10.0, float(payload.get("max_layers", 3.5))))
@@ -414,6 +422,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, {"error": "invalid payload"})
         data[pair] = {
             "bias": bias,
+            "mode": mode,
             "initial_layers": initial_layers,
             "add_layers": add_layers,
             "max_layers": max_layers,

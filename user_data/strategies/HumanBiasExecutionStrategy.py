@@ -1,5 +1,5 @@
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -93,9 +93,13 @@ class HumanBiasExecutionStrategy(IStrategy):
     def _get_pair_config(self, pair: str) -> Dict[str, Any]:
         cfg = self._load_bias_map().get(pair, {})
         if isinstance(cfg, str):
-            return {"bias": cfg.upper(), "initial_layers": 1.0, "add_layers": 0.5, "max_layers": 3.5}
+            return {"bias": cfg.upper(), "mode": "SWING", "initial_layers": 1.0, "add_layers": 0.5, "max_layers": 3.5}
+        mode = str(cfg.get("mode", "SWING")).upper()
+        if mode not in ("SWING", "SCALP"):
+            mode = "SWING"
         return {
             "bias": str(cfg.get("bias", "NEUTRAL")).upper(),
+            "mode": mode,
             "initial_layers": max(0.5, min(float(cfg.get("initial_layers", 1.0)), 10.0)),
             "add_layers": max(0.5, min(float(cfg.get("add_layers", 0.5)), 5.0)),
             "max_layers": max(1.0, min(float(cfg.get("max_layers", 3.5)), 10.0)),
@@ -220,6 +224,9 @@ class HumanBiasExecutionStrategy(IStrategy):
         if entry_tag and entry_tag.startswith("range_box_"):
             # 全天候箱体横盘单：固定 0.3 层小仓位
             desired_layers = 0.3
+        elif entry_tag and entry_tag.startswith("scalp_mr_"):
+            # V30 短线均值回归（SCALP）引擎：固定轻仓（常规 0.5 层，高 Beta MSTR 0.3 层）
+            desired_layers = 0.3 if is_mstr else min(base_layers, 0.5)
         elif entry_tag and entry_tag.startswith("scout_"):
             # 防踏空破位先遣单：常规 0.5 层，高 Beta 标的(MSTR)降为 0.3 层
             desired_layers = 0.3 if is_mstr else 0.5
@@ -402,6 +409,10 @@ class HumanBiasExecutionStrategy(IStrategy):
         bollinger = ta.BBANDS(dataframe, timeperiod=20, nbdevup=2.0, nbdevdn=2.0)
         dataframe["bb_lower"] = bollinger["lowerband"]
         dataframe["bb_upper"] = bollinger["upperband"]
+        # V30 短线均值回归引擎（SCALP）专用 2.5σ 极端布林带
+        bb25 = ta.BBANDS(dataframe, timeperiod=20, nbdevup=2.5, nbdevdn=2.5)
+        dataframe["bb_upper_25"] = bb25["upperband"]
+        dataframe["bb_lower_25"] = bb25["lowerband"]
 
         # 4H 结构止损线 & V25a 对数坐标斐波那契（反转对称严格不变）
         dataframe["struct_sl_short"] = dataframe["swing_high_4h"] * 1.003
@@ -522,9 +533,39 @@ class HumanBiasExecutionStrategy(IStrategy):
             )
             allow_short = (dataframe["ema20_4h"] < dataframe["ema52_4h"]) & (dataframe["close"] < dataframe["ema20_1d"])
         else:
-            bias = self._get_pair_config(pair)["bias"]
+            pair_cfg = self._get_pair_config(pair)
+            bias = pair_cfg["bias"]
+            mode = pair_cfg["mode"]
             allow_long = bias == "LONG"
             allow_short = bias == "SHORT"
+
+            # === V30 独立短线均值回归核（SCALP）：15m 2.5σ 极值插针反打回 15m Log-EMA20 ===
+            if mode == "SCALP":
+                spike_up = (
+                    (dataframe["high"] >= dataframe["bb_upper_25"])
+                    | (dataframe["high"].shift(1) >= dataframe["bb_upper_25"].shift(1))
+                )
+                rsi_hi = (dataframe["rsi"] >= 68) | (dataframe["rsi"].shift(1) >= 70)
+                rej_short = (dataframe["close"] < dataframe["open"]) & (dataframe["adx_1h"] < 35)
+
+                spike_dn = (
+                    (dataframe["low"] <= dataframe["bb_lower_25"])
+                    | (dataframe["low"].shift(1) <= dataframe["bb_lower_25"].shift(1))
+                )
+                rsi_lo = (dataframe["rsi"] <= 32) | (dataframe["rsi"].shift(1) <= 30)
+                rej_long = (dataframe["close"] > dataframe["open"]) & (dataframe["adx_1h"] < 35)
+
+                if allow_short:
+                    dataframe.loc[spike_up & rsi_hi & rej_short & (dataframe["volume"] > 0), ["enter_short", "enter_tag"]] = (
+                        1,
+                        "scalp_mr_short",
+                    )
+                if allow_long:
+                    dataframe.loc[spike_dn & rsi_lo & rej_long & (dataframe["volume"] > 0), ["enter_long", "enter_tag"]] = (
+                        1,
+                        "scalp_mr_long",
+                    )
+                return dataframe
 
         dist_to_long_sl = (dataframe["close"] - dataframe["struct_sl_long"]) / dataframe["close"]
         dist_to_short_sl = (dataframe["struct_sl_short"] - dataframe["close"]) / dataframe["close"]
@@ -644,6 +685,24 @@ class HumanBiasExecutionStrategy(IStrategy):
         price_move = current_profit / lev
 
         is_box_trade = bool(trade.enter_tag and trade.enter_tag.startswith("range_box_"))
+        is_scalp_trade = bool(trade.enter_tag and trade.enter_tag.startswith("scalp_mr_"))
+
+        # === 0. V30 短线均值回归核（SCALP）：回归 15m Log-EMA20 落袋 / 24h 时间止损 ===
+        if is_scalp_trade:
+            if trade.open_date_utc and (current_time - trade.open_date_utc) >= timedelta(hours=24):
+                return "mr_timeout_24h"
+            mid = float(last["ema20"])
+            if trade.is_short and current_rate <= mid and price_move >= 0.005:
+                return "mr_tp_mid"
+            if (not trade.is_short) and current_rate >= mid and price_move >= 0.005:
+                return "mr_tp_mid"
+            if not self._is_backtest():
+                bias = self._get_pair_config(pair)["bias"]
+                if (not trade.is_short) and bias != "LONG":
+                    return "manual_bias_exit"
+                if trade.is_short and bias != "SHORT":
+                    return "manual_bias_exit"
+            return None
 
         # === 1. 全天候箱体横盘单：宽止损 + 快止盈（回归中轴或 +0.9% 落袋，变盘 ADX > 28 逆势撤退） ===
         if is_box_trade:
@@ -695,8 +754,8 @@ class HumanBiasExecutionStrategy(IStrategy):
         current_exit_profit: float,
         **kwargs,
     ) -> Optional[float]:
-        # 箱体横盘 0.3 层小仓单不做逆势补仓
-        if trade.enter_tag and trade.enter_tag.startswith("range_box_"):
+        # 箱体横盘 0.3 层与短线均值回归（SCALP）单不做逆势补仓
+        if trade.enter_tag and trade.enter_tag.startswith(("range_box_", "scalp_mr_")):
             return None
 
         cfg = (
@@ -775,6 +834,10 @@ class HumanBiasExecutionStrategy(IStrategy):
         # 全天候箱体 0.3 层小仓单：宽止损（标的 -2.2%）防假突破扫损
         if trade.enter_tag and trade.enter_tag.startswith("range_box_"):
             return -(0.022 * lev)
+
+        # V30 短线均值回归（SCALP）单：固定标的 -2.5% 防插针硬止损
+        if trade.enter_tag and trade.enter_tag.startswith("scalp_mr_"):
+            return -(0.025 * lev)
 
         max_cap = 0.085 if pair.startswith("MSTR") else 0.070
         stop_dist_price = max_cap
