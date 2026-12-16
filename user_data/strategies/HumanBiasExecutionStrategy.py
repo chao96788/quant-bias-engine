@@ -106,12 +106,18 @@ class HumanBiasExecutionStrategy(IStrategy):
         mode = str(cfg.get("mode", "SWING")).upper()
         if mode not in ("SWING", "SCALP"):
             mode = "SWING"
+        manual_sl = cfg.get("manual_sl")
+        try:
+            manual_sl = float(manual_sl) if manual_sl is not None and float(manual_sl) > 0 else None
+        except Exception:
+            manual_sl = None
         return {
             "bias": str(cfg.get("bias", "NEUTRAL")).upper(),
             "mode": mode,
             "initial_layers": max(0.5, min(float(cfg.get("initial_layers", 1.0)), 10.0)),
             "add_layers": max(0.5, min(float(cfg.get("add_layers", 0.5)), 5.0)),
             "max_layers": max(1.0, min(float(cfg.get("max_layers", 3.5)), 10.0)),
+            "manual_sl": manual_sl,
         }
 
     def _is_backtest(self) -> bool:
@@ -963,8 +969,20 @@ class HumanBiasExecutionStrategy(IStrategy):
             return -(max(0.002, stop_dist_price) * lev)
 
         # === 分支 2：多头双态自适应引擎（V23：自动识别“真牛市主多” vs “熊市一步三回头反弹多”） ===
+        manual_sl = None if self._is_backtest() else self._get_pair_config(pair).get("manual_sl")
         ema20_1d = last.get("ema20_1d") if last is not None else None
         is_bull_regime = pd.notna(ema20_1d) and (current_rate >= float(ema20_1d) * 1.010)
+
+        if manual_sl is not None and manual_sl < current_rate:
+            # 人工指定长线大前低宽止损锚（如 12-05 大底），防止调整多一步三回头被小针精准打损；
+            # 顺势盈利 >= +2.0% 后依然自动触发 V23 保本与追踪锁利！
+            stop_dist_price = min(0.082, (current_rate - manual_sl) / current_rate)
+            if price_move >= 0.020:
+                breakeven_dist = max(0.002, price_move - 0.002)
+                stop_dist_price = min(stop_dist_price, breakeven_dist)
+            if price_move >= 0.040:
+                stop_dist_price = min(stop_dist_price, 0.015)
+            return -(max(0.002, stop_dist_price) * lev)
 
         if is_bull_regime:
             # 2A. 真牛市主多（V22b）：宽结构低点(14根4H)抗插针 + 保本 4.5% + 12H 衰竭收紧 3.0%(@6%)
