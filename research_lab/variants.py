@@ -27,3 +27,10 @@ class TrendER(HumanBiasExecutionStrategy):
         trend = ~frame['enter_tag'].str.startswith('range_box_', na=False)
         frame.loc[trend & (frame['efficiency_4h'].fillna(0) < 0.25), ['enter_long', 'enter_short']] = 0
         return frame
+
+
+class ScalpBaseline(HumanBiasExecutionStrategy):
+    """Use mechanical direction masks with only the production SCALP entries."""
+
+    def populate_entry_trend(self, dataframe, metadata):
+        return self._scalp_entries(dataframe, *self._mechanical_directions(dataframe))

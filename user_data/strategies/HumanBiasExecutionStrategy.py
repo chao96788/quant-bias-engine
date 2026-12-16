@@ -623,6 +623,39 @@ class HumanBiasExecutionStrategy(IStrategy):
 
         return dataframe
 
+    @staticmethod
+    def _mechanical_directions(dataframe: DataFrame):
+        allow_long = (dataframe["ema20_4h"] > dataframe["ema52_4h"]) & (
+            dataframe["close"] > (dataframe["ema20_1d"] * 1.010)
+        )
+        allow_short = (dataframe["ema20_4h"] < dataframe["ema52_4h"]) & (dataframe["close"] < dataframe["ema20_1d"])
+        return allow_long, allow_short
+
+    @staticmethod
+    def _scalp_entries(dataframe: DataFrame, allow_long, allow_short) -> DataFrame:
+        spike_up = (
+            (dataframe["high"] >= dataframe["bb_upper_25"])
+            | (dataframe["high"].shift(1) >= dataframe["bb_upper_25"].shift(1))
+        )
+        rsi_hi = (dataframe["rsi"] >= 68) | (dataframe["rsi"].shift(1) >= 70)
+        rej_short = (dataframe["close"] < dataframe["open"]) & (dataframe["adx_1h"] < 35)
+
+        spike_dn = (
+            (dataframe["low"] <= dataframe["bb_lower_25"])
+            | (dataframe["low"].shift(1) <= dataframe["bb_lower_25"].shift(1))
+        )
+        rsi_lo = (dataframe["rsi"] <= 32) | (dataframe["rsi"].shift(1) <= 30)
+        rej_long = (dataframe["close"] > dataframe["open"]) & (dataframe["adx_1h"] < 35)
+
+        for side, mask in (
+            ("short", allow_short & spike_up & rsi_hi & rej_short),
+            ("long", allow_long & spike_dn & rsi_lo & rej_long),
+        ):
+            signal = mask & (dataframe["volume"] > 0)
+            dataframe.loc[signal, f"enter_{side}"] = 1
+            dataframe.loc[signal, "enter_tag"] = f"scalp_mr_{side}"
+        return dataframe
+
     def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         pair = metadata["pair"]
         is_mstr = pair.startswith("MSTR")
@@ -630,10 +663,7 @@ class HumanBiasExecutionStrategy(IStrategy):
         max_sl_dist = 0.085 if is_mstr else 0.065
 
         if self._is_backtest():
-            allow_long = (dataframe["ema20_4h"] > dataframe["ema52_4h"]) & (
-                dataframe["close"] > (dataframe["ema20_1d"] * 1.010)
-            )
-            allow_short = (dataframe["ema20_4h"] < dataframe["ema52_4h"]) & (dataframe["close"] < dataframe["ema20_1d"])
+            allow_long, allow_short = self._mechanical_directions(dataframe)
         else:
             pair_cfg = self._get_pair_config(pair)
             bias = pair_cfg["bias"]
@@ -643,31 +673,7 @@ class HumanBiasExecutionStrategy(IStrategy):
 
             # === V30 独立短线均值回归核（SCALP）：15m 2.5σ 极值插针反打回 15m Log-EMA20 ===
             if mode == "SCALP":
-                spike_up = (
-                    (dataframe["high"] >= dataframe["bb_upper_25"])
-                    | (dataframe["high"].shift(1) >= dataframe["bb_upper_25"].shift(1))
-                )
-                rsi_hi = (dataframe["rsi"] >= 68) | (dataframe["rsi"].shift(1) >= 70)
-                rej_short = (dataframe["close"] < dataframe["open"]) & (dataframe["adx_1h"] < 35)
-
-                spike_dn = (
-                    (dataframe["low"] <= dataframe["bb_lower_25"])
-                    | (dataframe["low"].shift(1) <= dataframe["bb_lower_25"].shift(1))
-                )
-                rsi_lo = (dataframe["rsi"] <= 32) | (dataframe["rsi"].shift(1) <= 30)
-                rej_long = (dataframe["close"] > dataframe["open"]) & (dataframe["adx_1h"] < 35)
-
-                if allow_short:
-                    dataframe.loc[spike_up & rsi_hi & rej_short & (dataframe["volume"] > 0), ["enter_short", "enter_tag"]] = (
-                        1,
-                        "scalp_mr_short",
-                    )
-                if allow_long:
-                    dataframe.loc[spike_dn & rsi_lo & rej_long & (dataframe["volume"] > 0), ["enter_long", "enter_tag"]] = (
-                        1,
-                        "scalp_mr_long",
-                    )
-                return dataframe
+                return self._scalp_entries(dataframe, allow_long, allow_short)
 
         dist_to_long_sl = (dataframe["close"] - dataframe["struct_sl_long"]) / dataframe["close"]
         dist_to_short_sl = (dataframe["struct_sl_short"] - dataframe["close"]) / dataframe["close"]
