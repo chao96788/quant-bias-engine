@@ -44,3 +44,31 @@ python lab.py --scalp --data-root runs/history/data --start 20260916 --end 20261
 $strategy = (Resolve-Path ../user_data/strategies).Path
 docker run --rm --network none -v "${PWD}:/lab:ro" -v "${strategy}:/strategy:ro" -w /lab -e PYTHONPATH=/strategy --entrypoint python freqtradeorg/freqtrade:stable -m unittest test_scalp
 ```
+
+## 实验二 · 逐笔价格路径与止损对照
+
+以下命令使用第一阶段的回测目录。目录名为本次运行示例，可替换为自己的基准及实验目录。使用同一 Docker 镜像、行情快照、原策略和交易配置。默认运行全区间 12 组对照，并按天数对半分段复跑原版和固定 2.5%。每段独立初始化资金。
+
+```powershell
+python experiment2.py runs/20261217-002529-875126
+# 已完成回测时可离线重建报告
+python experiment2.py runs/20261217-002529-875126 --reuse runs/20261217-003546-055670
+```
+
+- 原版 2.5% 按有利价格更新止损。实验把固定止损和跟踪止损各设为 1%、1.5%、2%、2.5%。固定组只在成交时通过 `after_fill` 设定止损。其余四组也只在成交时设置，使用上一根已完成的 15m ATR(14) 的 1.5 或 2 倍，或者使用此前 6 根或 1 根 K 线极值外加 0.1 ATR。后三类初始距离最多 2.5%。
+- `experiment2.html` 汇总所有对照、分段结果和逐笔筛选。`stop-comparison.csv` 保存各组指标。`all-paths.csv` 保存全区间各组逐笔结果。`baseline-paths.csv` 按币种、方向、开仓时间与价格匹配原版及固定 2.5% 的交易，空白表示无匹配。
+- 对齐基准的完整交易记录后再统计。浮盈、浮亏按方向调整后的价格变化计算，不加杠杆。使用开仓至平仓前的完整 K 线，另计两个实际成交价。排除退出 K 线极值避免引入平仓后的价格，因此 MFE 与 MAE 的绝对值可能低估。回吐按 MFE 减离场毛价格变动计算。金额采用引擎返回的净盈亏，单位 USDT。
+- 离线测试沿用前述测试命令，在 `-m unittest` 后指定 `test_scalp test_experiment2`。这些对照均为样本内研究，不更新交易端配置。
+
+## 实验三 · 固定初始止损下的止盈对照
+
+在 `research_lab` 目录执行，参数为实验二的存档目录。全期和两个独立子区间均校验 T01 与原 Fixed250 交易逐笔一致。新回测需访问交易所公开接口，单独重建报告可离线完成。
+
+```powershell
+python experiment3.py runs/20261217-003546-055670
+python experiment3.py runs/20261217-003546-055670 --reuse runs/20261217-005435-703185
+```
+
+- T01 至 T04 在回归 15m EMA20 时检查 `current_profit / leverage` 是否达到 0.5%、0.8%、1%、1.5%。T05 在 0.5% 至 1% 之间尝试减半一次，剩余部分按 T03 退出。若首次信号已满足 T03，则直接全部退出。
+- T06 在 T01 上增加覆盖双边手续费的止损。T07 用 1.5 倍 ATR 跟踪替代均线退出。两者按已收盘的 15m 价格有利变动达到 0.5% 触发。T08 同时检查 15m 与 1h EMA20。所有方案初始止损距离 2.5%，最长持仓规则 24 小时。
+- `experiment3.html` 可筛选窗口及交易。`profit-comparison.csv` 汇总三个窗口，`profit-trades.csv` 仅导出全期订单，含分批平仓数量占比。净利润以引擎计入所有成交后的结果为准。窗口重叠，不将分段与全期相加。离线单元测试可在前述测试命令中追加 `test_experiment3`。
