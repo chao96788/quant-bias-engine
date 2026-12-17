@@ -220,6 +220,12 @@
       padding: 10px 14px; border-radius: 12px; font-size: 12px; font-weight: 600;
       box-shadow: 0 12px 32px rgba(0,0,0,0.45); display: none;
     }
+    .hist-table-wrap { max-height: 290px; overflow-y: auto; border: 1px solid var(--border); border-radius: 11px; background: rgba(9,12,16,0.55); }
+    table.hist { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+    table.hist th { position: sticky; top: 0; background: #131923; color: var(--muted); font-weight: 600; text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+    table.hist td { padding: 7px 10px; border-bottom: 1px solid rgba(255,255,255,0.04); }
+    table.hist tr:hover { background: rgba(34,211,238,0.06); cursor: pointer; }
+    .pair-pills { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0 10px; }
   </style>
 </head>
 <body>
@@ -269,7 +275,7 @@
       <div class="card">
         <div class="card-title">
           <span>⚡ 实时持仓 (<span id="open-count" class="mono">0</span>)</span>
-          <a href="http://127.0.0.1:18080" target="_blank" class="btn" style="text-decoration:none;padding:4px 9px;font-size:11px">FreqUI :18080 ↗</a>
+          <span class="pill cyan" style="padding:2px 8px;font-size:10px">点击持仓联动 K 线</span>
         </div>
         <div id="open-list" style="color:var(--muted);font-size:12px">加载实盘持仓中...</div>
       </div>
@@ -329,6 +335,33 @@
           </span>
         </div>
         <div id="tv-chart" style="width:100%;height:340px;border-radius:12px;overflow:hidden;border:1px solid var(--border);background:#090c10"></div>
+      </div>
+
+      <!-- Equity Curve & Historical Orders Ledger -->
+      <div class="card" style="padding:14px">
+        <div class="card-title" style="margin-bottom:8px">
+          <span>📈 实盘资产净值曲线 & 历史成交账本</span>
+          <span id="hist-summary" class="mono" style="font-size:11px;color:var(--muted)">加载中...</span>
+        </div>
+        <div id="eq-chart" style="width:100%;height:190px;border-radius:12px;overflow:hidden;border:1px solid var(--border);background:#090c10"></div>
+        <div id="pair-pnl-pills" class="pair-pills"></div>
+        <div class="hist-table-wrap">
+          <table class="hist">
+            <thead>
+              <tr>
+                <th>#单号</th>
+                <th>标的 / 方向</th>
+                <th>开仓 → 平仓</th>
+                <th>已实现盈亏</th>
+                <th>出场原因</th>
+                <th>平仓时间 (UTC)</th>
+              </tr>
+            </thead>
+            <tbody id="hist-tbody">
+              <tr><td colspan="6" style="text-align:center;color:var(--muted);padding:16px">加载历史订单中...</td></tr>
+            </tbody>
+          </table>
+        </div>
       </div>
 
       <div class="card">
@@ -824,12 +857,78 @@
       loadChart();
     }
 
+    let EQ_CHART = null;
+    let EQ_SERIES = null;
+
+    function initEqChart() {
+      if (EQ_CHART || !window.LightweightCharts) return;
+      const el = document.getElementById('eq-chart');
+      EQ_CHART = LightweightCharts.createChart(el, {
+        width: el.clientWidth,
+        height: 190,
+        layout: { background: { color: '#090c10' }, textColor: '#8b949e', fontFamily: 'JetBrains Mono, monospace', fontSize: 11 },
+        grid: { vertLines: { color: 'rgba(255,255,255,0.03)' }, horzLines: { color: 'rgba(255,255,255,0.04)' } },
+        rightPriceScale: { borderColor: 'rgba(255,255,255,0.08)' },
+        timeScale: { borderColor: 'rgba(255,255,255,0.08)', timeVisible: true, secondsVisible: false },
+      });
+      EQ_SERIES = EQ_CHART.addAreaSeries({
+        lineColor: '#00d68f',
+        topColor: 'rgba(0, 214, 143, 0.34)',
+        bottomColor: 'rgba(0, 214, 143, 0.02)',
+        lineWidth: 2,
+      });
+      new ResizeObserver(() => {
+        if (EQ_CHART) EQ_CHART.applyOptions({ width: el.clientWidth });
+      }).observe(el);
+    }
+
+    async function loadHistory() {
+      initEqChart();
+      try {
+        const res = await fetch('/api/history', { headers: { 'X-Token': tokenEl.value } });
+        if (!res.ok) return;
+        const d = await res.json();
+        if (!d.ok) return;
+        const s = d.stats || {};
+        document.getElementById('hist-summary').textContent =
+          `共 ${s.total_trades || 0} 笔 · 胜率 ${s.win_rate || 0}% · 盈亏比 PF ${s.profit_factor || 0} · 累计 ${(s.total_realized >= 0 ? '+' : '') + (s.total_realized || 0)}U`;
+
+        if (EQ_SERIES && d.equity_curve && d.equity_curve.length) {
+          EQ_SERIES.setData(d.equity_curve);
+          EQ_CHART.timeScale().fitContent();
+        }
+
+        const pp = s.pair_pnl || {};
+        document.getElementById('pair-pnl-pills').innerHTML = Object.entries(pp)
+          .sort((a, b) => b[1] - a[1])
+          .map(([sym, val]) => `<span class="pill ${val >= 0 ? 'ok' : 'short'} mono">${sym} ${val >= 0 ? '+' : ''}${Number(val).toFixed(2)}U</span>`)
+          .join('');
+
+        const tbody = document.getElementById('hist-tbody');
+        const trs = d.trades || [];
+        if (!trs.length) {
+          tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:14px">暂无历史平仓订单</td></tr>';
+          return;
+        }
+        tbody.innerHTML = trs.map(t => `
+          <tr onclick="jumpChartToPair('${t.pair}')">
+            <td class="mono" style="color:var(--muted)">#${t.trade_id}</td>
+            <td><b>${t.symbol}</b> <span class="pill ${t.is_short ? 'short' : 'ok'}" style="padding:1px 6px;font-size:9px">${t.is_short ? '空' : '多'}</span></td>
+            <td class="mono">${fmt(t.open_rate)} → ${fmt(t.close_rate)}</td>
+            <td class="mono ${t.profit_abs >= 0 ? 'pos' : 'neg'}" style="font-weight:700">${t.profit_abs >= 0 ? '+' : ''}${t.profit_abs.toFixed(2)}U (${t.profit_pct >= 0 ? '+' : ''}${t.profit_pct}%)</td>
+            <td class="mono" style="color:var(--muted);font-size:10.5px">${t.exit_reason}</td>
+            <td class="mono" style="color:var(--muted);font-size:10.5px">${t.close_date}</td>
+          </tr>
+        `).join('');
+      } catch (e) {}
+    }
+
     async function refreshAll(forceWave = false) {
-      await Promise.all([loadBiasAndWaves(forceWave), loadPortfolio(), loadAlerts(), loadChart()]);
+      await Promise.all([loadBiasAndWaves(forceWave), loadPortfolio(), loadAlerts(), loadChart(), loadHistory()]);
     }
 
     refreshAll(false);
-    setInterval(() => { loadPortfolio(); loadChart(); }, 20000);
+    setInterval(() => { loadPortfolio(); loadChart(); loadHistory(); }, 20000);
   </script>
 </body>
 </html>

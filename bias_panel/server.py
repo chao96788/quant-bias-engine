@@ -699,6 +699,95 @@ def get_pair_chart_data(pair: str, timeframe: str = "15m", limit: int = 200):
     }
 
 
+def get_history_analytics():
+    starting_cap = 100.0
+    trades = []
+    curve = []
+    pair_pnl = {}
+    wins = 0
+    gross_win = 0.0
+    gross_loss = 0.0
+
+    if LIVE_DB_FILE.exists():
+        try:
+            con = sqlite3.connect(f"file:{LIVE_DB_FILE}?mode=ro", uri=True, timeout=5)
+            rows = con.execute(
+                "SELECT id, pair, is_short, open_rate, close_rate, stake_amount, leverage, "
+                "close_profit_abs, close_profit, open_date, close_date, enter_tag, exit_reason "
+                "FROM trades WHERE is_open=0 ORDER BY close_date ASC, id ASC"
+            ).fetchall()
+            con.close()
+
+            cum_eq = starting_cap
+            seen_ts = set()
+            for r in rows:
+                tid, pair, is_short, o_r, c_r, stake, lev, pnl_abs, pnl_pct, od, cd, etag, ereason = r
+                pnl = float(pnl_abs or 0.0)
+                pct = float(pnl_pct or 0.0) * 100.0
+                cum_eq += pnl
+                if pnl > 0:
+                    wins += 1
+                    gross_win += pnl
+                elif pnl < 0:
+                    gross_loss += abs(pnl)
+                sym = pair.split("/")[0]
+                pair_pnl[sym] = round(pair_pnl.get(sym, 0.0) + pnl, 3)
+
+                ts = 0
+                if cd:
+                    try:
+                        ts = int(datetime.fromisoformat(str(cd).replace("Z", "+00:00")).replace(tzinfo=timezone.utc).timestamp())
+                    except Exception:
+                        ts = 0
+                if ts > 0:
+                    while ts in seen_ts:
+                        ts += 1
+                    seen_ts.add(ts)
+                    if not curve:
+                        curve.append({"time": ts - 3600, "value": round(starting_cap, 2)})
+                    curve.append({"time": ts, "value": round(cum_eq, 2)})
+
+                trades.append({
+                    "trade_id": tid,
+                    "pair": pair,
+                    "symbol": sym,
+                    "is_short": bool(is_short),
+                    "open_rate": float(o_r or 0.0),
+                    "close_rate": float(c_r or 0.0),
+                    "stake_amount": float(stake or 0.0),
+                    "leverage": float(lev or 10.0),
+                    "profit_abs": round(pnl, 4),
+                    "profit_pct": round(pct, 2),
+                    "open_date": str(od or "")[:16],
+                    "close_date": str(cd or "")[:16],
+                    "enter_tag": str(etag or "-"),
+                    "exit_reason": str(ereason or "-"),
+                })
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    total_n = len(trades)
+    win_rate = round((wins / total_n * 100.0), 1) if total_n > 0 else 0.0
+    pf = round(gross_win / gross_loss, 2) if gross_loss > 1e-6 else (99.0 if gross_win > 0 else 0.0)
+    total_realized = round(sum(t["profit_abs"] for t in trades), 3)
+    trades.reverse()  # newest first for ledger table
+    return {
+        "ok": True,
+        "stats": {
+            "starting_capital": starting_cap,
+            "total_trades": total_n,
+            "wins": wins,
+            "losses": total_n - wins,
+            "win_rate": win_rate,
+            "profit_factor": pf,
+            "total_realized": total_realized,
+            "pair_pnl": pair_pnl,
+        },
+        "equity_curve": curve,
+        "trades": trades,
+    }
+
+
 def get_live_portfolio():
     out = {
         "ok": False,
@@ -825,6 +914,10 @@ class Handler(BaseHTTPRequestHandler):
             if not self._auth():
                 return self._send(401, {"error": "unauthorized"})
             self._send(200, get_live_portfolio())
+        elif parsed.path == "/api/history":
+            if not self._auth():
+                return self._send(401, {"error": "unauthorized"})
+            self._send(200, get_history_analytics())
         elif parsed.path == "/api/candles":
             if not self._auth():
                 return self._send(401, {"error": "unauthorized"})
