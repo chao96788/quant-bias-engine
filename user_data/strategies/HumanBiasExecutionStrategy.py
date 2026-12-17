@@ -80,6 +80,8 @@ class HumanBiasExecutionStrategy(IStrategy):
     _ath_loaded: bool = False
     _ml_bundle: Optional[Dict[str, Any]] = None
     _ml_mtime: float = 0.0
+    _btc_sl_long_ts: Optional[datetime] = None
+    _btc_sl_short_ts: Optional[datetime] = None
 
     def _load_bias_map(self) -> Dict[str, Any]:
         if not BIAS_FILE.exists():
@@ -777,6 +779,49 @@ class HumanBiasExecutionStrategy(IStrategy):
     def populate_exit_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         return dataframe
 
+    def confirm_trade_exit(
+        self,
+        pair: str,
+        trade: Trade,
+        order_type: str,
+        amount: float,
+        rate: float,
+        time_in_force: str,
+        exit_reason: str,
+        current_time: datetime,
+        **kwargs,
+    ) -> bool:
+        if pair.startswith("BTC/") and "stop" in str(exit_reason or "").lower():
+            open_r = float(trade.open_rate or rate)
+            is_loss = (rate > open_r) if trade.is_short else (rate < open_r)
+            if is_loss:
+                if trade.is_short:
+                    self._btc_sl_short_ts = current_time
+                else:
+                    self._btc_sl_long_ts = current_time
+        return True
+
+    def _get_recent_btc_sl_ts(self, is_short: bool) -> Optional[datetime]:
+        """V39b：同时兼容回测内存事件与实盘交易所止损（stoploss_on_exchange）异步成交记录。"""
+        ts = self._btc_sl_short_ts if is_short else self._btc_sl_long_ts
+        if not self._is_backtest():
+            try:
+                closed = Trade.get_trades_proxy(pair="BTC/USDT:USDT", is_open=False)
+                if closed:
+                    last_btc = max(closed, key=lambda x: x.id)
+                    if (
+                        bool(last_btc.is_short) == is_short
+                        and last_btc.close_date_utc is not None
+                        and "stop" in str(last_btc.exit_reason or "").lower()
+                        and float(last_btc.close_profit or 0.0) < 0.0
+                    ):
+                        db_ts = last_btc.close_date_utc
+                        if ts is None or db_ts > ts:
+                            ts = db_ts
+            except Exception:
+                pass
+        return ts
+
     def custom_exit(
         self,
         pair: str,
@@ -797,6 +842,16 @@ class HumanBiasExecutionStrategy(IStrategy):
 
         is_box_trade = bool(trade.enter_tag and trade.enter_tag.startswith("range_box_"))
         is_scalp_trade = bool(trade.enter_tag and trade.enter_tag.startswith("scalp_mr_"))
+
+        # === V39b 加密龙头 BTC 联动止损保护（仅作用于加密关联标的 ETH/SOL/MSTR，绝不动黄金/纳指） ===
+        if (not is_box_trade) and (not is_scalp_trade) and pair.startswith(("ETH/", "SOL/", "MSTR/")) and price_move < 0.010:
+            btc_sl_ts = self._get_recent_btc_sl_ts(bool(trade.is_short))
+            if btc_sl_ts is not None and trade.open_date_utc is not None:
+                t_now = current_time.replace(tzinfo=None)
+                t_sl = btc_sl_ts.replace(tzinfo=None)
+                t_open = trade.open_date_utc.replace(tzinfo=None)
+                if t_open <= t_sl and timedelta(0) <= (t_now - t_sl) <= timedelta(minutes=30):
+                    return "btc_leader_sl_sync"
 
         # === 0. V30 短线均值回归核（SCALP）：回归 15m Log-EMA20 落袋 / 24h 时间止损 ===
         if is_scalp_trade:
