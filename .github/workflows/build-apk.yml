@@ -1,0 +1,77 @@
+name: Build Android APK (Quant Bias Cockpit)
+
+on:
+  pull_request:
+    paths:
+      - 'mobile_app/**'
+      - '.github/workflows/build-apk.yml'
+  push:
+    branches:
+      - main
+      - 'feat/mobile-apk*'
+    paths:
+      - 'mobile_app/**'
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile_app
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: mobile_app/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Audit open-source licenses (Zero GPL/AGPL/SSPL)
+        run: npm run audit:licenses
+
+      - name: Build web bundle & sync Capacitor Android
+        run: npm run cap:sync
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK (API 34)
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Build Debug APK
+        working-directory: mobile_app/android
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Build Unsigned Release APK
+        working-directory: mobile_app/android
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: quant-bias-cockpit-debug-apk
+          path: mobile_app/android/app/build/outputs/apk/debug/*.apk
+          retention-days: 30
+
+      - name: Upload Release APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: quant-bias-cockpit-release-unsigned-apk
+          path: mobile_app/android/app/build/outputs/apk/release/*.apk
+          retention-days: 30
