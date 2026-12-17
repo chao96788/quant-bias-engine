@@ -9,8 +9,6 @@ services:
     volumes:
       - "./user_data:/freqtrade/user_data"
       - "./scripts:/freqtrade/scripts:ro"
-    ports:
-      - "18080:8080"
     command: >
       trade
       --logfile /freqtrade/user_data/logs/freqtrade.log
@@ -29,5 +27,6 @@ services:
       - "./bias_panel:/app:ro"
       - "./user_data:/data"
     ports:
+      - "18080:8081"
       - "18081:8081"
     command: ["python", "/app/server.py"]

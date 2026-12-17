@@ -7,8 +7,9 @@ import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlparse
 
 BIAS_FILE = Path("/data/bias.json")
@@ -755,9 +756,44 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Token, Authorization")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
         self.end_headers()
         self.wfile.write(raw)
+
+    def _proxy_freqtrade(self, method: str):
+        """Transparently proxy /api/v1/* to internal freqtrade:8080 so Android APK & RPC clients work identically."""
+        target_url = f"http://freqtrade:8080{self.path}"
+        headers = {}
+        for h in ("Authorization", "Content-Type", "Accept"):
+            if self.headers.get(h):
+                headers[h] = self.headers.get(h)
+        body = None
+        if method in ("POST", "PUT", "DELETE"):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length) if length > 0 else b""
+        req = urllib.request.Request(target_url, data=body, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                raw = resp.read()
+                ct = resp.headers.get("Content-Type", "application/json")
+                self.send_response(resp.status)
+                self.send_header("Content-Type", ct)
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Token, Authorization")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+                self.end_headers()
+                self.wfile.write(raw)
+        except HTTPError as e:
+            raw = e.read()
+            self.send_response(e.code)
+            self.send_header("Content-Type", e.headers.get("Content-Type", "application/json"))
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(raw)
+        except Exception as e:
+            self._send(502, {"error": f"freqtrade upstream error: {e}"})
 
     def _auth(self):
         return self.headers.get("X-Token", "") == TOKEN
@@ -765,9 +801,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         self._send(200, {"ok": True})
 
+    def do_DELETE(self):
+        if urlparse(self.path).path.startswith("/api/v1/"):
+            return self._proxy_freqtrade("DELETE")
+        self._send(404, {"error": "not found"})
+
     def do_GET(self):
         parsed = urlparse(self.path)
-        if parsed.path == "/":
+        if parsed.path.startswith("/api/v1/"):
+            return self._proxy_freqtrade("GET")
+        if parsed.path in ("/", "/graph", "/trade", "/dashboard", "/backtest"):
             html = INDEX_HTML_FILE.read_text(encoding="utf-8") if INDEX_HTML_FILE.exists() else HTML_PAGE
             self._send(200, html, "text/html")
         elif parsed.path == "/api/bias":
@@ -811,6 +854,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
+        if path.startswith("/api/v1/"):
+            return self._proxy_freqtrade("POST")
         if not self._auth():
             return self._send(401, {"error": "unauthorized"})
         length = int(self.headers.get("Content-Length", "0"))
@@ -895,4 +940,4 @@ if __name__ == "__main__":
         start_notifier_daemon()
     except Exception as e:
         print(f"[server] notifier start err: {e}", flush=True)
-    HTTPServer(("0.0.0.0", 8081), Handler).serve_forever()
+    ThreadingHTTPServer(("0.0.0.0", 8081), Handler).serve_forever()
