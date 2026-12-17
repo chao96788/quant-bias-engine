@@ -838,6 +838,16 @@ class HumanBiasExecutionStrategy(IStrategy):
                 pass
         return ts
 
+    def _btc_same_dir_open(self, is_short: bool) -> bool:
+        """V41c: 判断龙头 BTC 当前是否持有同向仓位护航（仅用于加密关联标的防提前插针扫损）。"""
+        try:
+            for t in Trade.get_trades_proxy(is_open=True):
+                if t.pair.startswith("BTC/") and bool(t.is_short) == is_short:
+                    return True
+        except Exception:
+            pass
+        return False
+
     def custom_exit(
         self,
         pair: str,
@@ -1021,6 +1031,14 @@ class HumanBiasExecutionStrategy(IStrategy):
         # V30 短线均值回归（SCALP）单：固定标的 -2.5% 防插针硬止损
         if trade.enter_tag and trade.enter_tag.startswith("scalp_mr_"):
             return -(0.025 * lev)
+
+        # === V41c 加密跟随 BTC 龙头止损保护（仅作用于 ETH/SOL/MSTR，绝不动 XAU/QQQ） ===
+        # 当 BTC 当前持有同向仓位护航且本单尚未进入保本区间时，放宽自身紧止损至 -10% 极端防黑天鹅底线，
+        # 避免山寨假插针提前扫损，真实风控由 BTC 止损触发 V39b 统一联动平仓；BTC 空仓时仍守自身 4H 止损。
+        if pair.startswith(("ETH/", "SOL/", "MSTR/")):
+            be_thresh = 0.035 if trade.is_short else 0.020
+            if price_move < be_thresh and self._btc_same_dir_open(bool(trade.is_short)):
+                return -(0.100 * lev)
 
         max_cap = 0.085 if pair.startswith("MSTR") else 0.070
         stop_dist_price = max_cap
