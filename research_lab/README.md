@@ -123,3 +123,62 @@ python experiment5.py runs/20261217-223427-576058 --reuse runs/20261217-225359-2
 - E10 不过滤信号，在 1h ADX ≥ 25 或量比 > 2 时将拟开仓金额减半，受最小下单额约束。实际成交额还会受余额和交易精度影响。
 
 打开 `experiment5.html` 切换窗口和门槛，点击模型查看按月拆解。`e5-summary.csv`、`e5-monthly.csv`、`e5-trades.csv` 包含三个重叠窗口的结果（不可合并）。主线仅对照同配置下的回测路径。离线测试列表追加 `test_experiment5`。
+
+## 实验六 · 锁定参数的历史留出和压力测试（Track B）
+
+冻结实验五镜像、配置和策略，先验证 2025-12-15 → 2026-09-16，再检验全年、近 180 天、原 90 天。275 天是反向历史留出，不是未来盲测；后三个窗口互相重叠，不相加。加费只在早期窗口重跑短线。命令均在 `research_lab` 下执行，替换本地实验目录示例：
+
+```powershell
+$source = (Resolve-Path runs/20261217-225359-298702).Path
+python gate_archive.py
+# 准备高周期与标记价。Gate 接口可能拒绝长历史的附带资金费率请求；资金费率另从月度归档拼接。
+foreach ($name in @('e6history','e6hours')) {
+    $cache = (New-Item -ItemType Directory -Force "runs/$name").FullName
+    $frames = if ($name -eq 'e6history') { @('4h','1d') } else { @('1h') }
+    $start = if ($name -eq 'e6history') { '20250915' } else { '20251201' }
+    docker run --rm -v "${cache}:/lab" freqtradeorg/freqtrade:stable download-data --userdir /lab --exchange gate --trading-mode futures --pairs BTC/USDT:USDT ETH/USDT:USDT SOL/USDT:USDT -t @frames --timerange "${start}-20261216"
+}
+$out=(New-Item -Force -Type Directory runs/e6data/gate/futures).FullName
+docker run --rm --network none -v "${PWD}/runs:/runs:ro" -v "${source}/data/gate/futures:/old:ro" -v "${out}:/out" -v "${PWD}/join_gate.py:/join.py:ro" --entrypoint python freqtradeorg/freqtrade:stable /join.py
+if ($LASTEXITCODE) { throw '拼接校验失败' }
+python experiment6.py $source
+# 已有结果只需重建报告：
+python experiment6.py $source --reuse runs/20261217-231231-982165
+```
+
+归档月份与窗口针对本次实验固定。接口可取历史会滚动，复跑请保留原始快照。分钟聚合不填造分时成交，存在少量不足 15 根的非空桶及成交量精度差异；重叠行情采用实验五原始快照，费率仅允许偏离整点 5 秒内，禁止缺桶与重复。90 天必须与原实验逐笔相同，全年在分界前已平仓的记录也必须与早期窗口一致。
+
+`experiment6.html` 及 `e6-{summary,monthly,regimes,trades}.csv` 中的回撤取最大相对回撤。逐笔文件只列短线；主线仅作为背景和席位对照。额外滑点按成交名义金额静态扣减。席位按独立路径入场时匹配，不模拟联合撮合。市场环境按入场前 BTC 7 日变动 ±5% 标记。测试列表追加 `test_experiment6`。
+
+## 实验七 · 短线开关与共享钱包（Track B）
+
+```powershell
+python experiment7.py runs/20261217-231231-982165
+python experiment7.py runs/20261217-231231-982165 --reuse runs/20261217-234535-849602
+```
+
+使用实验六快照，不再拉取 K 线。全期、早期和末段均要求 F01 与 E01P100、主线与原 V41c 回测逐笔一致。三个时段均已看过，不能称为新的样本外检验。各窗独立重置 1,000 U，不拼接收益。参数为研究假设，没有更改生产策略。
+
+- F01 为 1.0% 止盈门槛、入场锚定 2.5% 止损；F02 只在 1h ADX < 25、15m CHOP ≥ 45 时交易；F03 额外要求已收盘日线 EMA20 斜率同向；F04 在 BTC 12h 涨跌达到 ±3% 时禁止逆向短线。
+- F05 在最近三笔已平仓交易均亏损后暂停 24h，跨币种统计，排除同一时间戳的平仓；F06 用前期 4h ATR 占比中位数除以当前值，原仓位乘数截断在 0.5–1.0，仍受最小下单额限制。
+- F07、F08 在 V41c 同币同根无入场信号时追加 F01 信号，以 `_lab7` 标签隔离退出逻辑，原 AUTO 短线不变。F07 新增单至少留一个空位，F08 不额外预留；使用同一钱包、3 个总席位和主线层数限制。不是先跑主线再按事后空闲时间补单。
+- `experiment7.html`、`e7-summary.csv`、`e7-monthly.csv`、`e7-attribution.csv`、`e7-trades.csv`。归因按币种、开仓时间、方向、入场标签配对。增量净利 = 新增短线净利 − 缺失的原交易净利 + 新出现的原逻辑交易净利 + 共同交易净利变化。该恒等式拆分资金路径差异，不能证明每一笔缺失都由抢占席位导致。测试列表追加 `test_experiment7`。
+
+## 实验八 · V41c 仓位与回撤控制（Track B）
+
+```powershell
+# 使用实验七快照，以下目录均为本机示例
+python experiment8.py runs/20261217-234535-849602
+# 查看最初八组结果后，独立增加固定半仓对照
+python half_run.py runs/20261217-234535-849602
+python experiment8.py runs/20261217-234535-849602 --reuse runs/20261217-235741-685951 --half runs/20261218-000114-129004
+```
+
+每窗独立 1,000 U，最多 3 仓，原信号、止损、退出、杠杆和 V41c 原生保护不变。G01 与实验七主线逐笔一致；所有组校验全年在切点前已平仓的交易与早期窗口一致。样本已反复研究，不是新盲测。低于最小单额的缩仓请求跳过，不强制削减存量。
+
+- G02 / G03 按账户最近 3 笔平仓均亏损，从最后一次起 24h 内分别暂停新开仓（不限制加仓）或将新开仓及加仓金额减半。
+- G04 已实现回撤 ≥ 5% 时新开仓和加仓乘 0.7；G05 已实现回撤 ≥ 10% 禁止加仓。G06 标的 4h ATR 占比超过前期中位数 1.5 倍时新开仓、加仓再减半；G07 同方向最多两币，允许原单加仓。
+- G08 已实现回撤达 5/10/15% 时分别乘 0.75/0.5/0.25，后两级禁止加仓；修复到 12/7/3% 逐级恢复。G09 为事后追加的探索对照，所有开仓和加仓乘 0.5，非杠杆减半。
+- 新增回撤触发条件仅统计当前时间戳之前已平仓净利，同时间戳合并后更新高水位。评估用钱包最大相对回撤，含浮动盈亏，与触发条件不同。25% 仅为研究目标，非硬性止损。
+
+输出 `experiment8.html`、`e8-summary.csv`、`e8-monthly.csv`、`e8-trades.csv`。离线测试列表追加 `test_experiment8`。
