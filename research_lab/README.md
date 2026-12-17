@@ -93,3 +93,17 @@ python sensitivity.py runs/20261217-005435-703185 --reuse runs/20261217-223427-5
 ```
 
 实验目录下 `sensitivity.html` 展示对照和按月盈亏，`sensitivity.csv` 与 `monthly.csv` 覆盖全部场景。月度按 UTC 平仓时间统计，回撤逐月重新初始化。半年或季度趋势不能由首尾不完整月份推断。本实验只用于同一样本内的敏感性检查。离线测试命令追加 `test_sensitivity`。
+
+## 实验四 · 多周期入场过滤（Track B）
+
+使用实验 3B 完整目录及同交易所的 BTC、ETH、SOL 5m 永续 Feather 行情。在 `research_lab` 下运行：
+
+```powershell
+python experiment4.py runs/20261217-223427-576058 --m5 runs/m5/data/gate/futures
+# 使用已有回测重建报告
+python experiment4.py runs/20261217-223427-576058 --reuse runs/20261217-224519-099177
+```
+
+90 天面板仅测试不需要 5m 的四组；其最后 30 天单独重置并比较全部七组。先核实 5m 覆盖共同窗口及至少 80 根 15m 的预热期，不得将缺失行情当作未触发。此次数据覆盖 2026-11-14 起的共同区间；11-30 06:45、12-04 19:30 UTC 两个 15m 时点三个标的收盘价与 5m 末根不一致，均不允许 5m 确认。12h 动能用历史 4h 合成，以右端时间对齐，避免仅靠 80 根 4h 预热不足。5m 仅使用信号收盘前最后一根，执行周期仍为 15m。原始机械方向已含 4h 与日线，新增过滤不替代它们。不评估 AUTO 或 V41c 趋势引擎。
+
+输出 `experiment4.html`、`m4-summary.csv`、`m4-monthly.csv`、`m4-trades.csv`。时间窗口有重叠，不应合并统计。测试列表追加 `test_experiment4`。
