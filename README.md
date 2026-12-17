@@ -47,10 +47,10 @@ docker compose run --rm freqtrade backtesting \
 
 ---
 
-## 📱 Android Mobile App (APK) 共建与设计规范
+## 📱 客户端共建与设计规范（Android APK & Desktop Web）
 
-本项目前后端完全解耦（`:18080` Freqtrade REST API + `:18081` 方向控制台与 AI 副驾驶 API），欢迎社区开发者、UI 设计师及 **AI Coding Agents** 基于完整规范提交精美的 Android APK 客户端 PR：
+本项目前后端完全解耦（统一网关 `:18080` / `:18081`，含完整实时行情、持仓、净值曲线、策略控盘、波浪与 DeepSeek 研报接口），欢迎社区开发者、UI 设计师及 **AI Coding Agents** 共建：
 
-* **完整 UI 设计方案、色彩规范、4 大页面交互与全部 API 契约**：详见 [`docs/MOBILE_APP_SPEC.md`](docs/MOBILE_APP_SPEC.md)
-* **技术栈建议**：Flutter (`BSD-3-Clause`) 或 React + Tailwind + Capacitor (`MIT`)，严格禁止任何 GPL / AGPL / SSPL 依赖。
-* **PR 目录**：请提交至 `mobile_app/` 目录，并附带 4 个主界面的实机/模拟器截图。
+* **Android APK 客户端（已合并 PR #3，见 `mobile_app/`）**：设计规范 [`docs/MOBILE_APP_SPEC.md`](docs/MOBILE_APP_SPEC.md)，GitHub Actions 自动构建 `.apk`。
+* **桌面端 React 交易驾驶舱（招募 PR，目录 `web_client/`）**：完整 Apple HIG × Linear 暗黑规范、5 大视图蓝图与全量 API 契约详见 [`docs/WEB_COCKPIT_SPEC.md`](docs/WEB_COCKPIT_SPEC.md)。
+* **合规红线**：严格禁止任何 GPL / AGPL / SSPL 依赖（仅允许 MIT / Apache-2.0 / BSD / ISC / MPL-2.0）。
