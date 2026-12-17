@@ -18,6 +18,15 @@ python lab.py --exchange binance --start 20261001 --end 20261212 --walk
 
 `runs/时间戳/` 保留 config、策略与行情副本、SHA256 清单、镜像 ID、各窗命令、日志、ZIP、summary.csv 和 report.html。latest.html 仅在报告成功生成时更新。可用 `python report.py runs/时间戳` 重新生成完整实验报告。排错先看对应窗口 run.log。
 
+## 分段月度收益拆解规范（PR 必选）
+
+- 严禁仅凭单个“总收益率”评估策略。`report.py` 已内置**按月分段收益拆解表**（期初/期末净值、月盈亏、月收益率、笔数、胜率、月内最大回撤、盈利占比、盈利月份占比、最强单月占比及剔除最强单月后剩余净利）。
+- 提交社区 PR 或归档实验结论时，请务必在仓库根目录执行以下命令并将生成的 Markdown 表格贴入 PR 描述或 `RESEARCH_LOG.md`：
+
+```powershell
+python scripts/monthly_breakdown.py --zip <回测结果.zip> --markdown
+```
+
 ## 第一阶段 · SCALP 短线基准
 
 在 `research_lab` 目录运行。下例将公开行情缓存到独立目录，无需账户或 `.env`。已有完整行情时可跳过下载，省略 `--data-root` 则读取仓库的 `user_data/data`。

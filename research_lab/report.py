@@ -85,6 +85,49 @@ def render(run):
             details.append(f'<details><summary>{escape(name)} · 按标的 / 方向 / 入场标签拆解</summary>')
             details.extend(f'{escape(key)} · {len(values)} 笔 · {sum(values):+.2f} USDT<br>' for key, values in groups.items())
             details.append('</details>')
+            # Monthly breakdown table (mandatory standard for Quant Lab)
+            start_bal = float(data.get('starting_balance', config['dry_run_wallet']))
+            by_month = defaultdict(list)
+            for trade in sorted(trades, key=lambda t: t['close_date']):
+                by_month[trade['close_date'][:7]].append(trade)
+            total_pnl = sum(t['profit_abs'] for t in trades)
+            eq = start_bal
+            m_rows = []
+            pos_m = 0
+            best_m = ('-', 0.0, 0.0)
+            for ym in sorted(by_month):
+                mt = by_month[ym]
+                s_eq, peak, m_dd = eq, eq, 0.0
+                wins = 0
+                for t in mt:
+                    eq += t['profit_abs']
+                    if eq > peak:
+                        peak = eq
+                    if peak > 0:
+                        m_dd = max(m_dd, (peak - eq) / peak * 100)
+                    if t['profit_abs'] > 0:
+                        wins += 1
+                m_pnl = eq - s_eq
+                m_ret = (m_pnl / s_eq * 100) if s_eq > 0 else 0.0
+                share = (m_pnl / total_pnl * 100) if total_pnl > 0 else 0.0
+                if m_pnl > 0:
+                    pos_m += 1
+                if m_pnl > best_m[1]:
+                    best_m = (ym, m_pnl, share)
+                m_rows.append(
+                    f'<tr><td>{escape(ym)}</td><td>{s_eq:.2f}</td><td>{eq:.2f}</td>'
+                    f'<td>{m_pnl:+.2f}</td><td>{m_ret:+.2f}%</td><td>{len(mt)}</td>'
+                    f'<td>{wins / len(mt):.1%}</td><td>{m_dd:.2f}%</td><td>{share:.1f}%</td></tr>'
+                )
+            if m_rows:
+                ex_best = total_pnl - best_m[1]
+                details.append(
+                    f'<details open><summary>{escape(name)} · 按月分段收益拆解（盈利月 {pos_m}/{len(m_rows)} · '
+                    f'最强月 {escape(best_m[0])} 占比 {best_m[2]:.1f}% · 去最强月净利 {ex_best:+.2f} U）</summary>'
+                    '<table><tr><th>月份</th><th>期初净值</th><th>期末净值</th><th>月盈亏(U)</th>'
+                    '<th>月收益率</th><th>笔数</th><th>胜率</th><th>月内最大回撤</th><th>盈利占比</th></tr>'
+                    + ''.join(m_rows) + '</table></details>'
+                )
         page.extend(['</table><br>', *details, '</section>'])
     with (run / 'summary.csv').open('w', encoding='utf-8-sig', newline='') as output:
         csv.writer(output).writerows(rows)
