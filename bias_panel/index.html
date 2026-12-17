@@ -409,6 +409,29 @@
       return { 'X-Token': tokenEl.value, 'Content-Type': 'application/json' };
     }
 
+    const EXIT_REASON_CN = {
+      stop_loss: '交易所硬止损',
+      stoploss_on_exchange: '交易所硬止损',
+      trailing_stop_loss: '移动追踪止盈',
+      btc_leader_sl_sync: 'BTC龙头联动止损',
+      force_exit: '手动市价平仓',
+      manual_bias_exit: '切换方向/观望平仓',
+      manual_gate_app_sync: 'Gate手动平仓同步',
+      trend_4h_flip_exit: '4H趋势翻转离场',
+      mr_tp_mid: '短线回归EMA20止盈',
+      mr_timeout_24h: '短线24h超时离场',
+      box_tp_fast: '横盘箱体快止盈',
+      box_tp_mid: '横盘中轴止盈',
+      box_breakout_escape: '箱体变盘逆势撤退',
+      emergency_exit: '紧急风控平仓',
+      roi: '目标止盈',
+    };
+    function fmtExitReason(r) {
+      if (!r || r === '-') return '-';
+      const key = String(r).trim().toLowerCase();
+      return EXIT_REASON_CN[key] || r;
+    }
+
     function fmt(n) {
       if (n === undefined || n === null || isNaN(n)) return '-';
       const a = Math.abs(n);
@@ -916,7 +939,7 @@
             <td><b>${t.symbol}</b> <span class="pill ${t.is_short ? 'short' : 'ok'}" style="padding:1px 6px;font-size:9px">${t.is_short ? '空' : '多'}</span></td>
             <td class="mono">${fmt(t.open_rate)} → ${fmt(t.close_rate)}</td>
             <td class="mono ${t.profit_abs >= 0 ? 'pos' : 'neg'}" style="font-weight:700">${t.profit_abs >= 0 ? '+' : ''}${t.profit_abs.toFixed(2)}U (${t.profit_pct >= 0 ? '+' : ''}${t.profit_pct}%)</td>
-            <td class="mono" style="color:var(--muted);font-size:10.5px">${t.exit_reason}</td>
+            <td style="color:var(--muted);font-size:11px">${fmtExitReason(t.exit_reason)}</td>
             <td class="mono" style="color:var(--muted);font-size:10.5px">${t.close_date}</td>
           </tr>
         `).join('');
