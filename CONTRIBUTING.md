@@ -52,3 +52,25 @@ python scripts/monthly_breakdown.py --zip user_data/backtest_results/<file>.zip 
 - `.env`、API Key、Secret、邮箱/微信授权码；
 - `user_data/tradesv3*.sqlite`、`user_data/alerts.json`、`user_data/equity_ath.json`；
 - 大体积历史行情文件（`user_data/data/`）及训练好的模型二进制（`*.joblib`）。
+
+
+---
+
+## 4. AI 辅助编程透明披露规范（AI Disclosure）
+
+本项目欢迎使用 AI 编程助手（如 Claude Code、Cursor、Antigravity 等）提升工程与研究效率，但遵守以下原则：
+- **责任归属**：无论代码是否由 AI 辅助生成，**提交 PR 的人类贡献者对代码的正确性、回测真实性与许可证合规负全部责任**。
+- **透明披露**：鼓励在 PR 描述中说明 AI 辅助情况；是否保留 `Co-Authored-By` 或改用 `Assisted-by:` 由贡献者自愿选择，但所有提交均须通过离线测试与按月分段拆解审计。
+
+---
+
+## 5. 开源工程与学术发表边界规范（Academic & Open-Source Policy）
+
+本项目同时服务于**开源量化工程实战**与**金融工程学术研究**，为保障学术发表规范与社区贡献者权益，遵循以下边界：
+1. **双轨隔离（公开工程 vs 私有学术原稿）**：
+   - 本公开仓库承载**通用交易执行框架、Web/Android 驾驶舱、可复现回测工具与社区实验**；
+   - 尚未发表的学术论文核心理论推导、中国合规期货大样本实证图表与手稿应保留在独立私有仓库，待挂出预印本（SSRN/arXiv）或期刊录用后再以 `paper-replication` 形式公开复现代码。
+2. **双盲审稿合规（Double-Blind Review）**：
+   - 论文匿名审稿阶段禁止在正文中暴露带个人真实身份的 GitHub 仓库链接，应使用匿名代码托管或匿名补充材料；录用后再补入正式开源链接。
+3. **社区贡献归属与学术诚信**：
+   - 论文核心方法论与实证结果须基于作者本人独立完成的代码；若研究过程使用了本仓库或社区 PR 贡献的工程框架与测试工具，须在论文正文或致谢（Acknowledgment）中规范引用，严禁将社区贡献者的原创算法冒充为个人学术创新点。
