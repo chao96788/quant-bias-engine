@@ -992,7 +992,7 @@ class Handler(BaseHTTPRequestHandler):
         pair = payload.get("pair")
         bias = str(payload.get("bias", "NEUTRAL")).upper()
         mode = str(payload.get("mode", "SWING")).upper()
-        if mode not in ("SWING", "SCALP"):
+        if mode not in ("SWING", "SCALP", "AUTO"):
             mode = "SWING"
         initial_layers = max(0.5, min(10.0, float(payload.get("initial_layers", 1.0))))
         add_layers = max(0.5, min(5.0, float(payload.get("add_layers", 0.5))))

@@ -106,7 +106,7 @@ class HumanBiasExecutionStrategy(IStrategy):
         if isinstance(cfg, str):
             return {"bias": cfg.upper(), "mode": "SWING", "initial_layers": 1.0, "add_layers": 0.5, "max_layers": 3.5}
         mode = str(cfg.get("mode", "SWING")).upper()
-        if mode not in ("SWING", "SCALP"):
+        if mode not in ("SWING", "SCALP", "AUTO"):
             mode = "SWING"
         manual_sl = cfg.get("manual_sl")
         try:
@@ -666,6 +666,8 @@ class HumanBiasExecutionStrategy(IStrategy):
 
         if self._is_backtest():
             allow_long, allow_short = self._mechanical_directions(dataframe)
+            bias = "AUTO"
+            mode = "AUTO"
         else:
             pair_cfg = self._get_pair_config(pair)
             bias = pair_cfg["bias"]
@@ -773,6 +775,20 @@ class HumanBiasExecutionStrategy(IStrategy):
             ),
             ["enter_short", "enter_tag"],
         ] = (1, "mtf_15m_short_confluence")
+
+        # === V40a 零冲突自动长短双核（mode == AUTO）：在 1D 与 4H 冲突的 SWING 闲置期自动激活 SCALP ===
+        if mode == "AUTO":
+            conflict_bear = (dataframe["close"] < dataframe["ema20_1d"]) & (dataframe["ema20_4h"] >= dataframe["ema52_4h"])
+            conflict_bull = (dataframe["close"] > dataframe["ema20_1d"] * 1.010) & (dataframe["ema20_4h"] <= dataframe["ema52_4h"])
+            if bias == "LONG":
+                conflict_bear = False
+            elif bias == "SHORT":
+                conflict_bull = False
+            elif bias == "NEUTRAL":
+                conflict_bear = False
+                conflict_bull = False
+            no_sig = (dataframe["enter_long"] != 1) & (dataframe["enter_short"] != 1)
+            self._scalp_entries(dataframe, no_sig & conflict_bull, no_sig & conflict_bear)
 
         return dataframe
 

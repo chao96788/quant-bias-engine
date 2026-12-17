@@ -162,6 +162,7 @@
       border: 0.5px solid var(--hairline); gap: 2px;
     }
     .segmented.c4 { grid-template-columns: repeat(4, 1fr); }
+    .segmented.c3 { grid-template-columns: repeat(3, 1fr); }
     .segmented.c2 { grid-template-columns: repeat(2, 1fr); }
     .segmented.inline { display: inline-flex; padding: 2px; border-radius: 9px; }
     .seg-item {
@@ -665,9 +666,10 @@
               <button class="seg-item ${bias==='AUTO'?'active auto':''}" onclick="savePair('${pair}','AUTO','${mode}','${id}')">自动</button>
             </div>
 
-            <div class="segmented c2">
-              <button class="seg-item ${mode==='SWING'?'active':''}" onclick="savePair('${pair}','${bias}','SWING','${id}')">长线趋势 SWING</button>
-              <button class="seg-item ${mode==='SCALP'?'active scalp':''}" onclick="savePair('${pair}','${bias}','SCALP','${id}')">短线回归 SCALP</button>
+            <div class="segmented c3">
+              <button class="seg-item ${mode==='SWING'?'active':''}" onclick="savePair('${pair}','${bias}','SWING','${id}')">长线 SWING</button>
+              <button class="seg-item ${mode==='SCALP'?'active scalp':''}" onclick="savePair('${pair}','${bias}','SCALP','${id}')">短线 SCALP</button>
+              <button class="seg-item ${mode==='AUTO'?'active auto':''}" onclick="savePair('${pair}','${bias}','AUTO','${id}')">智能自动</button>
             </div>
 
             <div id="dr_${id}" class="drawer">
