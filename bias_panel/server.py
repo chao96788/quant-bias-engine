@@ -1,3 +1,4 @@
+import base64
 import json
 import math
 import os
@@ -10,7 +11,14 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 BIAS_FILE = Path("/data/bias.json")
+ALERTS_FILE = Path("/data/alerts.json")
+ATH_FILE = Path("/data/equity_ath.json")
+INDEX_HTML_FILE = Path(__file__).parent / "index.html"
 TOKEN = os.environ.get("BIAS_PANEL_TOKEN", "ChangeMe123!")
+
+FT_API_BASE = os.environ.get("FT_API_BASE", "http://freqtrade:8080/api/v1").rstrip("/")
+FT_USER = os.environ.get("FREQTRADE__API_SERVER__USERNAME", "trader")
+FT_PASS = os.environ.get("FREQTRADE__API_SERVER__PASSWORD", "ChangeMe123!")
 
 AI_API_BASE = os.environ.get("AI_API_BASE", "http://host.docker.internal:3425/v1").rstrip("/")
 AI_API_KEY = os.environ.get("AI_API_KEY", "").strip()
@@ -578,26 +586,118 @@ def write_bias(data):
     tmp.replace(BIAS_FILE)
 
 
+def read_alerts():
+    if not ALERTS_FILE.exists():
+        return []
+    try:
+        arr = json.loads(ALERTS_FILE.read_text(encoding="utf-8"))
+        return arr if isinstance(arr, list) else []
+    except Exception:
+        return []
+
+
+def write_alerts(rules):
+    tmp = ALERTS_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(rules, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(ALERTS_FILE)
+
+
+def _ft_request(endpoint: str, method: str = "GET", payload=None, timeout: int = 10):
+    auth = base64.b64encode(f"{FT_USER}:{FT_PASS}".encode("utf-8")).decode("ascii")
+    headers = {"Authorization": f"Basic {auth}"}
+    data = None
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(f"{FT_API_BASE}/{endpoint.lstrip('/')}", data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def get_live_portfolio():
+    out = {
+        "ok": False,
+        "state": "offline",
+        "runmode": "live",
+        "equity": 0.0,
+        "starting_capital": 100.0,
+        "realized_profit": 0.0,
+        "unrealized_profit": 0.0,
+        "used_layers": 0.0,
+        "dd_throttled": False,
+        "equity_ath": 0.0,
+        "open_trades": [],
+    }
+    try:
+        cfg = _ft_request("show_config", timeout=6)
+        bal = _ft_request("balance", timeout=6)
+        st = _ft_request("status", timeout=6)
+        prof = _ft_request("profit", timeout=6)
+        out["ok"] = True
+        out["state"] = str(cfg.get("state", "running"))
+        out["runmode"] = str(cfg.get("runmode", "live"))
+        open_trades = st if isinstance(st, list) else []
+        out["open_trades"] = open_trades
+
+        unreal = sum(float(t.get("profit_abs") or 0.0) for t in open_trades)
+        equity = float(bal.get("total") or 0.0)
+        starting_cap = float(bal.get("starting_capital") or prof.get("starting_balance") or 100.0)
+        realized = float(prof.get("profit_closed_coin") or 0.0)
+
+        nom_total = sum(float(t.get("stake_amount") or 0.0) * float(t.get("leverage") or 10.0) for t in open_trades)
+        out["equity"] = round(equity, 4)
+        out["starting_capital"] = round(starting_cap, 4)
+        out["realized_profit"] = round(realized, 4)
+        out["unrealized_profit"] = round(unreal, 4)
+        out["used_layers"] = round(nom_total / max(equity, 1.0), 3)
+
+        if ATH_FILE.exists():
+            try:
+                ath = json.loads(ATH_FILE.read_text(encoding="utf-8"))
+                out["equity_ath"] = float(ath.get("equity_ath") or 0.0)
+                out["dd_throttled"] = bool(ath.get("throttled") or False)
+            except Exception:
+                pass
+    except Exception as e:
+        out["error"] = str(e)
+    return out
+
+
 class Handler(BaseHTTPRequestHandler):
     def _send(self, code, body, content_type="application/json"):
-        raw = body.encode("utf-8") if isinstance(body, str) else json.dumps(body).encode("utf-8")
+        raw = body.encode("utf-8") if isinstance(body, str) else json.dumps(body, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", f"{content_type}; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Token, Authorization")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.end_headers()
         self.wfile.write(raw)
 
     def _auth(self):
         return self.headers.get("X-Token", "") == TOKEN
 
+    def do_OPTIONS(self):
+        self._send(200, {"ok": True})
+
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path == "/":
-            self._send(200, HTML_PAGE, "text/html")
+            html = INDEX_HTML_FILE.read_text(encoding="utf-8") if INDEX_HTML_FILE.exists() else HTML_PAGE
+            self._send(200, html, "text/html")
         elif parsed.path == "/api/bias":
             if not self._auth():
                 return self._send(401, {"error": "unauthorized"})
             self._send(200, read_bias())
+        elif parsed.path == "/api/alerts":
+            if not self._auth():
+                return self._send(401, {"error": "unauthorized"})
+            self._send(200, read_alerts())
+        elif parsed.path == "/api/live_portfolio":
+            if not self._auth():
+                return self._send(401, {"error": "unauthorized"})
+            self._send(200, get_live_portfolio())
         elif parsed.path == "/api/waves":
             if not self._auth():
                 return self._send(401, {"error": "unauthorized"})
@@ -615,12 +715,40 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": "not found"})
 
     def do_POST(self):
-        if urlparse(self.path).path != "/api/bias":
-            return self._send(404, {"error": "not found"})
+        path = urlparse(self.path).path
         if not self._auth():
             return self._send(401, {"error": "unauthorized"})
         length = int(self.headers.get("Content-Length", "0"))
-        payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        raw_body = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
+        payload = json.loads(raw_body or "{}")
+
+        if path == "/api/alerts":
+            if not isinstance(payload, list):
+                return self._send(400, {"error": "alerts payload must be a list"})
+            write_alerts(payload)
+            return self._send(200, {"ok": True, "rules": payload})
+
+        if path == "/api/alerts/test":
+            try:
+                from notifier import send_email
+                ok = send_email("Quant Bias Cockpit 测试邮件", "来自 :18081 Obsidian 控制台的实时连通性测试成功！")
+                return self._send(200, {"ok": ok})
+            except Exception as e:
+                return self._send(500, {"ok": False, "error": str(e)})
+
+        if path == "/api/forceexit":
+            tid = payload.get("tradeid")
+            if not tid:
+                return self._send(400, {"error": "missing tradeid"})
+            try:
+                res = _ft_request("forceexit", method="POST", payload={"tradeid": int(tid), "ordertype": "market"}, timeout=15)
+                return self._send(200, {"ok": True, "result": res})
+            except Exception as e:
+                return self._send(500, {"ok": False, "error": str(e)})
+
+        if path != "/api/bias":
+            return self._send(404, {"error": "not found"})
+
         data = read_bias()
         if payload.get("_global"):
             g_max = max(1.0, min(10.0, float(payload.get("max_total_layers", 10.0))))
@@ -638,13 +766,30 @@ class Handler(BaseHTTPRequestHandler):
         max_layers = max(initial_layers, min(10.0, float(payload.get("max_layers", 3.5))))
         if not pair or bias not in ("LONG", "SHORT", "NEUTRAL", "AUTO"):
             return self._send(400, {"error": "invalid payload"})
-        data[pair] = {
+
+        prev = data.get(pair, {}) if isinstance(data.get(pair), dict) else {}
+        entry = {
             "bias": bias,
             "mode": mode,
             "initial_layers": initial_layers,
             "add_layers": add_layers,
             "max_layers": max_layers,
         }
+        if "manual_sl" in payload:
+            msl = payload.get("manual_sl")
+            if msl is not None and str(msl).strip() != "":
+                val = float(msl)
+                if val > 0:
+                    entry["manual_sl"] = val
+        elif prev.get("manual_sl"):
+            entry["manual_sl"] = prev["manual_sl"]
+
+        if "note" in payload:
+            entry["note"] = str(payload.get("note") or "")
+        elif prev.get("note"):
+            entry["note"] = prev["note"]
+
+        data[pair] = entry
         write_bias(data)
         self._send(200, {"ok": True, "data": data})
 

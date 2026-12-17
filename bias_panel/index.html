@@ -1,0 +1,710 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Quant Bias Cockpit · Obsidian Terminal</title>
+  <style>
+    :root {
+      --bg: #090c10;
+      --surface: #11161f;
+      --surface-2: #161d29;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-hi: rgba(255, 255, 255, 0.16);
+      --text: #f0f6fc;
+      --muted: #8b949e;
+      --long: #00d68f;
+      --short: #ff4d6a;
+      --cyan: #22d3ee;
+      --violet: #a855f7;
+      --amber: #f59e0b;
+      --slate: #64748b;
+      --mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+      --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background:
+        radial-gradient(900px 420px at 15% -10%, rgba(34, 211, 238, 0.09), transparent 60%),
+        radial-gradient(700px 380px at 88% -8%, rgba(0, 214, 143, 0.07), transparent 60%),
+        var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      min-height: 100vh;
+      -webkit-font-smoothing: antialiased;
+    }
+    .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+    .topbar {
+      position: sticky; top: 0; z-index: 30;
+      backdrop-filter: blur(18px);
+      background: rgba(9, 12, 16, 0.82);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 20px;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .logo {
+      width: 34px; height: 34px; border-radius: 10px;
+      background: linear-gradient(135deg, rgba(34,211,238,0.22), rgba(0,214,143,0.16));
+      border: 1px solid rgba(34,211,238,0.35);
+      display: grid; place-items: center; color: var(--cyan); font-weight: 800; font-family: var(--mono);
+    }
+    .brand h1 { margin: 0; font-size: 16px; letter-spacing: 0.2px; }
+    .status-line { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); margin-top: 2px; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--long); box-shadow: 0 0 8px var(--long); }
+    .dot.off { background: var(--short); box-shadow: 0 0 8px var(--short); }
+    .top-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .token-input {
+      background: var(--surface); border: 1px solid var(--border); color: var(--text);
+      border-radius: 10px; padding: 7px 12px; font-size: 12px; width: 170px; outline: none;
+    }
+    .token-input:focus { border-color: var(--cyan); }
+    .btn {
+      background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
+      border-radius: 10px; padding: 7px 12px; font-size: 12px; font-weight: 600; cursor: pointer;
+      transition: all .18s cubic-bezier(0.22, 1, 0.36, 1);
+      display: inline-flex; align-items: center; gap: 5px;
+    }
+    .btn:hover { border-color: var(--border-hi); transform: translateY(-1px); }
+    .btn.cyan { background: rgba(34,211,238,0.14); border-color: rgba(34,211,238,0.45); color: #cffafe; }
+    .btn.violet { background: rgba(168,85,247,0.16); border-color: rgba(168,85,247,0.45); color: #f3e8ff; }
+    .btn.danger { background: rgba(255,77,106,0.14); border-color: rgba(255,77,106,0.45); color: #ffd6de; }
+
+    .container {
+      max-width: 1380px; margin: 0 auto; padding: 18px 20px 44px;
+      display: grid; grid-template-columns: minmax(340px, 440px) minmax(0, 1fr); gap: 18px;
+    }
+    @media (max-width: 980px) {
+      .container { grid-template-columns: 1fr; padding: 14px 12px 36px; }
+      .topbar { padding: 10px 12px; }
+    }
+    .col { display: flex; flex-direction: column; gap: 14px; }
+    .card {
+      background: linear-gradient(180deg, rgba(22, 29, 41, 0.85), rgba(17, 22, 31, 0.94));
+      border: 1px solid var(--border);
+      border-radius: 16px; padding: 16px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+    }
+    .card-title {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      font-size: 13px; font-weight: 700; color: #dbe7f3; margin-bottom: 12px;
+    }
+    .hero-card {
+      background:
+        radial-gradient(280px 160px at 95% 0%, rgba(0, 214, 143, 0.14), transparent 70%),
+        linear-gradient(180deg, #131b26, #0f141d);
+      border-color: rgba(0, 214, 143, 0.22);
+    }
+    .hero-label { font-size: 11px; letter-spacing: 0.9px; color: var(--muted); text-transform: uppercase; }
+    .hero-val { font-size: 34px; font-weight: 800; margin: 6px 0 12px; display: flex; align-items: baseline; gap: 8px; }
+    .hero-val small { font-size: 13px; color: var(--muted); font-weight: 500; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 700;
+      padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border);
+    }
+    .pill.ok { color: var(--long); background: rgba(0,214,143,0.12); border-color: rgba(0,214,143,0.35); }
+    .pill.warn { color: var(--amber); background: rgba(245,158,11,0.12); border-color: rgba(245,158,11,0.38); }
+    .pill.short { color: var(--short); background: rgba(255,77,106,0.12); border-color: rgba(255,77,106,0.38); }
+    .pill.cyan { color: var(--cyan); background: rgba(34,211,238,0.12); border-color: rgba(34,211,238,0.38); }
+    .pill.violet { color: #d8b4fe; background: rgba(168,85,247,0.14); border-color: rgba(168,85,247,0.4); }
+    .pill.neutral { color: var(--muted); background: rgba(100,116,139,0.14); border-color: rgba(100,116,139,0.35); }
+
+    .kpi-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; }
+    .kpi { background: rgba(9, 12, 16, 0.55); border: 1px solid var(--border); border-radius: 11px; padding: 9px 10px; }
+    .kpi .k { font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+    .kpi .v { font-size: 14px; font-weight: 700; }
+    .pos { color: var(--long); }
+    .neg { color: var(--short); }
+
+    .seg-bar { display: grid; grid-template-columns: repeat(10, 1fr); gap: 4px; margin-top: 7px; }
+    .seg { height: 7px; border-radius: 4px; background: rgba(255,255,255,0.08); transition: background .2s; }
+    .seg.on { background: linear-gradient(90deg, var(--cyan), var(--long)); box-shadow: 0 0 8px rgba(34,211,238,0.35); }
+    .seg.hot { background: linear-gradient(90deg, var(--amber), var(--short)); }
+
+    /* Open position cards */
+    .pos-card {
+      background: rgba(9, 12, 16, 0.62); border: 1px solid var(--border);
+      border-radius: 13px; padding: 12px; margin-bottom: 10px; position: relative; overflow: hidden;
+    }
+    .pos-card:last-child { margin-bottom: 0; }
+    .pos-card::before {
+      content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 3px;
+      background: var(--long);
+    }
+    .pos-card.is-short::before { background: var(--short); }
+    .pos-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; padding-left: 8px; }
+    .pos-meta { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 10px 0 8px; padding-left: 8px; font-size: 12px; }
+    .pos-meta small { display: block; color: var(--muted); font-size: 10px; margin-bottom: 2px; }
+    .risk-track {
+      height: 6px; border-radius: 99px; background: linear-gradient(90deg, rgba(255,77,106,0.45), rgba(100,116,139,0.28) 45%, rgba(0,214,143,0.45));
+      position: relative; margin: 6px 0 4px 8px;
+    }
+    .risk-dot {
+      position: absolute; top: 50%; width: 10px; height: 10px; border-radius: 50%;
+      background: #fff; border: 2px solid var(--cyan); transform: translate(-50%, -50%);
+      box-shadow: 0 0 8px rgba(34,211,238,0.8);
+    }
+    .risk-labels { display: flex; justify-content: space-between; font-size: 10px; color: var(--muted); padding-left: 8px; }
+
+    /* Right column pair grid */
+    .global-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    }
+    .stepper { display: inline-flex; align-items: center; gap: 8px; }
+    .stepper button {
+      width: 30px; height: 30px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--surface-2); color: var(--text); font-size: 16px; cursor: pointer;
+    }
+    .pair-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+    @media (max-width: 1220px) { .pair-grid { grid-template-columns: 1fr; } }
+
+    .pair-card { display: flex; flex-direction: column; gap: 10px; }
+    .pair-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .coin-icon {
+      width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center;
+      font-size: 11px; font-weight: 800; font-family: var(--mono);
+      background: rgba(255,255,255,0.06); border: 1px solid var(--border);
+    }
+    .seg-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+    .seg-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+    .seg-btn {
+      padding: 8px 6px; border-radius: 10px; border: 1px solid var(--border);
+      background: rgba(9, 12, 16, 0.55); color: var(--muted); font-size: 12px; font-weight: 700;
+      cursor: pointer; transition: all .16s ease;
+    }
+    .seg-btn:hover { color: var(--text); border-color: var(--border-hi); }
+    .seg-btn.a-long { background: rgba(0,214,143,0.16); border-color: var(--long); color: #a7f3d0; }
+    .seg-btn.a-short { background: rgba(255,77,106,0.16); border-color: var(--short); color: #fecdd3; }
+    .seg-btn.a-neutral { background: rgba(100,116,139,0.22); border-color: #94a3b8; color: #f1f5f9; }
+    .seg-btn.a-auto { background: rgba(34,211,238,0.16); border-color: var(--cyan); color: #cffafe; }
+    .seg-btn.a-swing { background: rgba(31,111,235,0.22); border-color: #58a6ff; color: #dbeafe; }
+    .seg-btn.a-scalp { background: rgba(168,85,247,0.22); border-color: var(--violet); color: #f3e8ff; }
+
+    .risk-drawer {
+      display: none; background: rgba(9, 12, 16, 0.65); border: 1px solid var(--border);
+      border-radius: 11px; padding: 10px; margin-top: 2px;
+    }
+    .risk-drawer.open { display: block; }
+    .form-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+    .field label { display: block; font-size: 10px; color: var(--muted); margin-bottom: 3px; }
+    .field input {
+      width: 100%; background: var(--surface); border: 1px solid var(--border); color: var(--text);
+      border-radius: 8px; padding: 6px 8px; font-size: 12px; font-family: var(--mono); outline: none;
+    }
+    .field input:focus { border-color: var(--cyan); }
+
+    .wave-box {
+      background: rgba(9, 12, 16, 0.55); border: 1px dashed rgba(255,255,255,0.1);
+      border-radius: 11px; padding: 9px 10px; font-size: 11px;
+    }
+    .wave-targets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 7px; }
+    .wt { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 5px 6px; text-align: center; }
+    .wt small { display: block; font-size: 9px; color: var(--muted); }
+    .wt b { font-family: var(--mono); font-size: 11px; }
+
+    .ai-body {
+      font-size: 12.5px; line-height: 1.72; color: #d8e2ec; white-space: pre-wrap;
+      background: rgba(9, 12, 16, 0.55); border: 1px solid var(--border);
+      border-radius: 12px; padding: 12px;
+    }
+    .alert-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 8px 10px; border-radius: 10px; background: rgba(9,12,16,0.55); border: 1px solid var(--border);
+      margin-bottom: 7px; font-size: 12px;
+    }
+    .toast {
+      position: fixed; bottom: 20px; right: 20px; z-index: 99;
+      background: rgba(17, 22, 31, 0.96); border: 1px solid var(--cyan); color: var(--text);
+      padding: 10px 14px; border-radius: 12px; font-size: 12px; font-weight: 600;
+      box-shadow: 0 12px 32px rgba(0,0,0,0.45); display: none;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">&gt;_</div>
+      <div>
+        <h1>Quant Bias Cockpit <span class="pill cyan" style="margin-left:6px;padding:2px 7px;font-size:10px">V39b · Obsidian</span></h1>
+        <div class="status-line">
+          <span id="live-dot" class="dot"></span>
+          <span id="live-status-text" class="mono">Connecting...</span>
+        </div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <input id="token" class="token-input mono" type="password" placeholder="控制口令 (ChangeMe123!)" />
+      <button class="btn cyan" onclick="refreshAll(true)">🔄 刷新全部</button>
+      <button class="btn violet" onclick="loadAiBrief(true)">🤖 刷新 DeepSeek</button>
+      <button class="btn" onclick="testEmail()">📧 测试邮箱</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Left Column: Live Portfolio + Active Positions + AI Copilot + Alerts -->
+    <section class="col">
+      <div class="card hero-card">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <span class="hero-label">LIVE TOTAL EQUITY (USDT)</span>
+          <span id="dd-pill" class="pill ok">🛡️ Full Speed (1.0x)</span>
+        </div>
+        <div class="hero-val mono">
+          <span id="eq-total">--.--</span>
+          <small>USDT</small>
+        </div>
+        <div class="kpi-grid">
+          <div class="kpi"><div class="k">综合净盈亏</div><div id="kpi-net" class="v mono">--</div></div>
+          <div class="kpi"><div class="k">已实现落袋</div><div id="kpi-real" class="v mono">--</div></div>
+          <div class="kpi"><div class="k">当前未实现</div><div id="kpi-unreal" class="v mono">--</div></div>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted)">
+          <span>组合名义暴露层数</span>
+          <span id="layer-text" class="mono" style="color:var(--cyan)">0.00 / 10.0 层</span>
+        </div>
+        <div id="layer-segs" class="seg-bar"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>⚡ 实时持仓 (<span id="open-count" class="mono">0</span>)</span>
+          <a href="http://127.0.0.1:18080" target="_blank" class="btn" style="text-decoration:none;padding:4px 9px;font-size:11px">FreqUI :18080 ↗</a>
+        </div>
+        <div id="open-list" style="color:var(--muted);font-size:12px">加载实盘持仓中...</div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>🧠 小浣熊 DeepSeek AI 研报副驾驶</span>
+          <span id="ai-meta" class="mono" style="font-size:10px;color:var(--muted)">只读交叉验证</span>
+        </div>
+        <div id="ai-body" class="ai-body">点击右上角「🤖 刷新 DeepSeek」获取 4H/12H/1D 多周期对数坐标交叉验证研判...</div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>🔔 QQ 邮箱 24h 价格警报</span>
+          <button class="btn" style="padding:4px 8px;font-size:11px" onclick="toggleAddAlert()">+ 新增</button>
+        </div>
+        <div id="add-alert-box" style="display:none;margin-bottom:10px;background:rgba(9,12,16,0.65);padding:10px;border-radius:10px;border:1px solid var(--border)">
+          <div class="form-grid" style="margin-bottom:8px">
+            <div class="field"><label>合约 (如 BTC_USDT)</label><input id="al-contract" value="BTC_USDT" /></div>
+            <div class="field"><label>条件 (&lt;= 或 &gt;=)</label><input id="al-op" value="<=" /></div>
+            <div class="field"><label>触发价格</label><input id="al-price" type="number" step="0.1" placeholder="40800" /></div>
+            <div class="field"><label>标题提示</label><input id="al-title" placeholder="BTC 破位警报" /></div>
+          </div>
+          <button class="btn cyan" onclick="addAlert()">保存警报</button>
+        </div>
+        <div id="alerts-list" style="color:var(--muted);font-size:12px">加载中...</div>
+      </div>
+    </section>
+
+    <!-- Right Column: Global Layer Cap + 6-Pair Strategy Control Matrix -->
+    <section class="col">
+      <div class="card">
+        <div class="global-row">
+          <div>
+            <div style="font-size:14px;font-weight:700">🎛️ 全局组合总层数上限（6 标的合计）</div>
+            <div style="font-size:11px;color:var(--muted);margin-top:3px">1 层 = 1 倍账户净值名义仓位；自动叠加 V33b ML 防御缩仓 + V39b 龙头 BTC 止损联动</div>
+          </div>
+          <div class="stepper">
+            <button onclick="stepGlobal(-0.5)">−</button>
+            <span id="global-val" class="mono" style="font-size:18px;font-weight:800;color:var(--cyan);min-width:58px;text-align:center">10.0 层</span>
+            <button onclick="stepGlobal(0.5)">+</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="pair-grid" class="pair-grid"></div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const tokenEl = document.getElementById('token');
+    tokenEl.value = localStorage.getItem('bias_panel_token') || 'ChangeMe123!';
+    tokenEl.addEventListener('change', () => {
+      localStorage.setItem('bias_panel_token', tokenEl.value);
+      refreshAll(false);
+    });
+
+    let GLOBAL_MAX = 10.0;
+    let BIAS_CACHE = {};
+    let WAVES_CACHE = {};
+    let ALERTS_CACHE = [];
+
+    function toast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.style.display = 'block';
+      clearTimeout(window._tTimer);
+      window._tTimer = setTimeout(() => { el.style.display = 'none'; }, 2800);
+    }
+
+    function hdrs() {
+      return { 'X-Token': tokenEl.value, 'Content-Type': 'application/json' };
+    }
+
+    function fmt(n) {
+      if (n === undefined || n === null || isNaN(n)) return '-';
+      const a = Math.abs(n);
+      if (a >= 1000) return Number(n).toLocaleString('en-US', { maximumFractionDigits: 1 });
+      if (a >= 10) return Number(n).toFixed(2);
+      return Number(n).toFixed(4);
+    }
+
+    async function loadPortfolio() {
+      const t0 = performance.now();
+      try {
+        const res = await fetch('/api/live_portfolio', { headers: { 'X-Token': tokenEl.value } });
+        const ms = Math.round(performance.now() - t0);
+        if (res.status === 401) {
+          document.getElementById('live-dot').className = 'dot off';
+          document.getElementById('live-status-text').textContent = '401 口令错误';
+          return;
+        }
+        const d = await res.json();
+        const online = d.ok && d.state === 'running';
+        document.getElementById('live-dot').className = online ? 'dot' : 'dot off';
+        document.getElementById('live-status-text').textContent =
+          `${online ? 'Online · RUNNING' : 'Offline'} · ${ms}ms · ${d.runmode || 'live'}`;
+
+        const eq = Number(d.equity || 0);
+        const start = Number(d.starting_capital || 100);
+        const real = Number(d.realized_profit || 0);
+        const unreal = Number(d.unrealized_profit || 0);
+        const net = eq - start;
+        const netPct = start > 0 ? (net / start * 100) : 0;
+
+        document.getElementById('eq-total').textContent = eq.toFixed(2);
+        const kNet = document.getElementById('kpi-net');
+        kNet.textContent = `${net >= 0 ? '+' : ''}${net.toFixed(2)}U (${netPct >= 0 ? '+' : ''}${netPct.toFixed(1)}%)`;
+        kNet.className = `v mono ${net >= 0 ? 'pos' : 'neg'}`;
+
+        const kReal = document.getElementById('kpi-real');
+        kReal.textContent = `${real >= 0 ? '+' : ''}${real.toFixed(2)}U`;
+        kReal.className = `v mono ${real >= 0 ? 'pos' : 'neg'}`;
+
+        const kUn = document.getElementById('kpi-unreal');
+        kUn.textContent = `${unreal >= 0 ? '+' : ''}${unreal.toFixed(2)}U`;
+        kUn.className = `v mono ${unreal >= 0 ? 'pos' : 'neg'}`;
+
+        const ddPill = document.getElementById('dd-pill');
+        if (d.dd_throttled) {
+          ddPill.className = 'pill warn';
+          ddPill.textContent = `⚠️ DD 减速中 (0.6x · ATH ${fmt(d.equity_ath)})`;
+        } else {
+          ddPill.className = 'pill ok';
+          ddPill.textContent = `🛡️ Full Speed (1.0x)`;
+        }
+
+        const usedL = Number(d.used_layers || 0);
+        const maxL = GLOBAL_MAX || 10.0;
+        document.getElementById('layer-text').textContent = `${usedL.toFixed(2)} / ${maxL.toFixed(1)} 层`;
+        const filled = Math.min(10, Math.round((usedL / Math.max(maxL, 1)) * 10));
+        let segHtml = '';
+        for (let i = 0; i < 10; i++) {
+          const cls = i < filled ? (filled >= 8 ? 'seg hot' : 'seg on') : 'seg';
+          segHtml += `<div class="${cls}"></div>`;
+        }
+        document.getElementById('layer-segs').innerHTML = segHtml;
+
+        const trades = d.open_trades || [];
+        document.getElementById('open-count').textContent = trades.length;
+        if (!trades.length) {
+          document.getElementById('open-list').innerHTML = '<div style="padding:12px 0;text-align:center;color:var(--muted)">当前空仓观望中（0 持仓）</div>';
+          return;
+        }
+        document.getElementById('open-list').innerHTML = trades.map(t => {
+          const isShort = Boolean(t.is_short);
+          const pnl = Number(t.profit_abs || 0);
+          const pct = Number(t.profit_pct || 0);
+          const openR = Number(t.open_rate || 0);
+          const curR = Number(t.current_rate || openR);
+          const sl = Number(t.stop_loss_abs || 0);
+          const be = isShort ? openR * 0.965 : openR * 1.035;
+          let ratio = 50;
+          if (sl > 0 && openR > 0) {
+            const span = Math.abs(be - sl) || 1;
+            const pos = isShort ? (sl - curR) / span : (curR - sl) / span;
+            ratio = Math.max(4, Math.min(96, pos * 100));
+          }
+          const slDist = curR > 0 && sl > 0 ? Math.abs(curR - sl) / curR * 100 : 0;
+          const nom = (Number(t.stake_amount || 0) * Number(t.leverage || 10));
+          const sym = t.pair.split('/')[0];
+          return `
+            <div class="pos-card ${isShort ? 'is-short' : ''}">
+              <div class="pos-head">
+                <div>
+                  <span style="font-weight:800;font-size:15px">${sym}</span>
+                  <span class="pill ${isShort ? 'short' : 'ok'}" style="margin-left:6px;padding:2px 7px;font-size:10px">${isShort ? 'SHORT' : 'LONG'}</span>
+                  <span class="mono" style="font-size:10px;color:var(--muted);margin-left:5px">#${t.trade_id} · ${t.leverage || 10}x · ${nom.toFixed(0)}U</span>
+                </div>
+                <div style="text-align:right">
+                  <div class="mono ${pnl >= 0 ? 'pos' : 'neg'}" style="font-weight:800;font-size:14px">${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%</div>
+                  <div class="mono ${pnl >= 0 ? 'pos' : 'neg'}" style="font-size:11px">${pnl >= 0 ? '+' : ''}${pnl.toFixed(3)} USDT</div>
+                </div>
+              </div>
+              <div class="pos-meta mono">
+                <div><small>入场均价</small>${fmt(openR)}</div>
+                <div><small>实时现价</small>${fmt(curR)}</div>
+                <div><small>信号标签</small><span style="color:var(--cyan);font-size:10px">${(t.enter_tag || '-').replace('mtf_15m_','').replace('scout_15m_','scout_')}</span></div>
+              </div>
+              <div class="risk-track"><div class="risk-dot" style="left:${ratio}%"></div></div>
+              <div class="risk-labels mono">
+                <span style="color:var(--short)">SL ${fmt(sl)}</span>
+                <span>距止损 ${slDist.toFixed(2)}%</span>
+                <span style="color:var(--cyan)">BE ${fmt(be)}</span>
+              </div>
+              <div style="display:flex;justify-content:flex-end;margin-top:8px">
+                <button class="btn danger" style="padding:4px 10px;font-size:11px" onclick="forceExit(${t.trade_id}, '${sym}')">市价平仓</button>
+              </div>
+            </div>
+          `;
+        }).join('');
+      } catch (e) {
+        document.getElementById('live-dot').className = 'dot off';
+        document.getElementById('live-status-text').textContent = '连接异常';
+      }
+    }
+
+    async function forceExit(tradeId, sym) {
+      if (!confirm(`确认市价平掉 #${tradeId} ${sym}？`)) return;
+      const res = await fetch('/api/forceexit', {
+        method: 'POST', headers: hdrs(), body: JSON.stringify({ tradeid: tradeId })
+      });
+      if (res.ok) {
+        toast(`已发送 #${tradeId} ${sym} 市价平仓指令`);
+        setTimeout(loadPortfolio, 1500);
+      } else {
+        toast('平仓请求失败');
+      }
+    }
+
+    function renderWave(w) {
+      if (!w || !w.ok) return '';
+      const isDn = w.dir === 'DOWN';
+      const warn = w.invalidated ? `<div style="color:var(--amber);margin-top:5px">⚠️ 现价 ${fmt(w.last)} 已破失效位 C(${fmt(w.invalid)})</div>` : '';
+      return `
+        <div class="wave-box">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <span class="pill ${isDn ? 'short' : 'ok'}" style="padding:2px 7px;font-size:10px">${isDn ? '1D 下跌浪' : '1D 上涨浪'}</span>
+            <span class="mono" style="color:var(--muted)">失效位 C: <b style="color:var(--text)">${fmt(w.invalid)}</b></span>
+          </div>
+          <div class="wave-targets">
+            <div class="wt"><small>T1 (1.0x)</small><b>${fmt(w.t1)}</b></div>
+            <div class="wt"><small>T2 (1.272x)</small><b>${fmt(w.t2)}</b></div>
+            <div class="wt"><small>T3 (1.618x)</small><b>${fmt(w.t3)}</b></div>
+          </div>
+          ${warn}
+        </div>
+      `;
+    }
+
+    function renderPairs() {
+      const grid = document.getElementById('pair-grid');
+      const coinColors = { BTC: '#f59e0b', ETH: '#60a5fa', SOL: '#c084fc', XAU: '#eab308', MSTR: '#38bdf8', QQQ: '#34d399' };
+      const cards = [];
+      for (const [pair, cfg] of Object.entries(BIAS_CACHE)) {
+        if (pair === '_global') continue;
+        const sym = pair.split('/')[0];
+        const bias = (cfg.bias || 'NEUTRAL').toUpperCase();
+        const mode = (cfg.mode || 'SWING').toUpperCase();
+        const initL = cfg.initial_layers ?? 1.0;
+        const addL = cfg.add_layers ?? 0.5;
+        const maxL = cfg.max_layers ?? 2.0;
+        const msl = cfg.manual_sl ?? '';
+        const note = cfg.note || '';
+        const id = pair.replace(/[^a-zA-Z0-9]/g, '_');
+        const cCol = coinColors[sym] || '#94a3b8';
+
+        cards.push(`
+          <div class="card pair-card">
+            <div class="pair-head">
+              <div style="display:flex;align-items:center;gap:10px">
+                <div class="coin-icon" style="color:${cCol};border-color:${cCol}44">${sym}</div>
+                <div>
+                  <div style="font-weight:800;font-size:15px">${sym} <span class="mono" style="font-size:11px;color:var(--muted);font-weight:500">${pair}</span></div>
+                  <div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px">首 ${initL}层 · +${addL}层 · 顶 ${maxL}层${msl ? ` · 锚SL ${msl}` : ''}</div>
+                </div>
+              </div>
+              <button class="btn" style="padding:4px 9px;font-size:11px" onclick="document.getElementById('dr_${id}').classList.toggle('open')">风控 ▾</button>
+            </div>
+
+            <div class="seg-4">
+              <button class="seg-btn ${bias==='LONG'?'a-long':''}" onclick="savePair('${pair}','LONG','${mode}','${id}')">LONG</button>
+              <button class="seg-btn ${bias==='NEUTRAL'?'a-neutral':''}" onclick="savePair('${pair}','NEUTRAL','${mode}','${id}')">观望</button>
+              <button class="seg-btn ${bias==='SHORT'?'a-short':''}" onclick="savePair('${pair}','SHORT','${mode}','${id}')">SHORT</button>
+              <button class="seg-btn ${bias==='AUTO'?'a-auto':''}" onclick="savePair('${pair}','AUTO','${mode}','${id}')">🤖 AUTO</button>
+            </div>
+
+            <div class="seg-2">
+              <button class="seg-btn ${mode==='SWING'?'a-swing':''}" onclick="savePair('${pair}','${bias}','SWING','${id}')">📈 SWING (V25a+V33b)</button>
+              <button class="seg-btn ${mode==='SCALP'?'a-scalp':''}" onclick="savePair('${pair}','${bias}','SCALP','${id}')">⚡ SCALP (V29a)</button>
+            </div>
+
+            <div id="dr_${id}" class="risk-drawer">
+              <div class="form-grid">
+                <div class="field"><label>初始层数</label><input id="i_${id}" type="number" step="0.1" value="${initL}" /></div>
+                <div class="field"><label>补仓层数</label><input id="a_${id}" type="number" step="0.1" value="${addL}" /></div>
+                <div class="field"><label>单标上限层</label><input id="m_${id}" type="number" step="0.1" value="${maxL}" /></div>
+                <div class="field"><label>宽止损锚 manual_sl (可空)</label><input id="s_${id}" type="number" step="0.01" value="${msl}" placeholder="默认 4H 结构" /></div>
+              </div>
+              <div class="field" style="margin-top:8px"><label>备注</label><input id="n_${id}" value="${note.replace(/"/g, '&quot;')}" /></div>
+              <div style="display:flex;justify-content:flex-end;margin-top:8px">
+                <button class="btn cyan" onclick="savePair('${pair}','${bias}','${mode}','${id}')">保存风控参数</button>
+              </div>
+            </div>
+
+            ${note ? `<div style="font-size:11px;color:var(--muted);line-height:1.45">📝 ${note}</div>` : ''}
+            ${renderWave(WAVES_CACHE[pair])}
+          </div>
+        `);
+      }
+      grid.innerHTML = cards.join('');
+    }
+
+    async function loadBiasAndWaves(forceWave = false) {
+      const res = await fetch('/api/bias', { headers: { 'X-Token': tokenEl.value } });
+      if (!res.ok) return;
+      BIAS_CACHE = await res.json();
+      GLOBAL_MAX = (BIAS_CACHE._global && BIAS_CACHE._global.max_total_layers) ? Number(BIAS_CACHE._global.max_total_layers) : 10.0;
+      document.getElementById('global-val').textContent = `${GLOBAL_MAX.toFixed(1)} 层`;
+      renderPairs();
+      try {
+        const wr = await fetch('/api/waves' + (forceWave ? '?force=1' : ''), { headers: { 'X-Token': tokenEl.value } });
+        if (wr.ok) {
+          WAVES_CACHE = await wr.json();
+          renderPairs();
+        }
+      } catch (e) {}
+    }
+
+    async function savePair(pair, bias, mode, id) {
+      const initL = Number(document.getElementById('i_' + id)?.value ?? BIAS_CACHE[pair]?.initial_layers ?? 1.0);
+      const addL = Number(document.getElementById('a_' + id)?.value ?? BIAS_CACHE[pair]?.add_layers ?? 0.5);
+      const maxL = Number(document.getElementById('m_' + id)?.value ?? BIAS_CACHE[pair]?.max_layers ?? 2.0);
+      const rawSl = document.getElementById('s_' + id)?.value?.trim();
+      const manual_sl = rawSl ? Number(rawSl) : null;
+      const note = document.getElementById('n_' + id)?.value ?? BIAS_CACHE[pair]?.note ?? '';
+      const res = await fetch('/api/bias', {
+        method: 'POST', headers: hdrs(),
+        body: JSON.stringify({ pair, bias, mode, initial_layers: initL, add_layers: addL, max_layers: maxL, manual_sl, note })
+      });
+      if (res.ok) {
+        const d = await res.json();
+        BIAS_CACHE = d.data || BIAS_CACHE;
+        renderPairs();
+        toast(`✅ ${pair.split('/')[0]} 已热更新 → ${bias} · ${mode}`);
+      } else {
+        toast('❌ 保存失败，请检查口令');
+      }
+    }
+
+    async function stepGlobal(delta) {
+      const next = Math.max(1.0, Math.min(10.0, +(GLOBAL_MAX + delta).toFixed(1)));
+      const res = await fetch('/api/bias', {
+        method: 'POST', headers: hdrs(), body: JSON.stringify({ _global: true, max_total_layers: next })
+      });
+      if (res.ok) {
+        GLOBAL_MAX = next;
+        document.getElementById('global-val').textContent = `${GLOBAL_MAX.toFixed(1)} 层`;
+        toast(`✅ 全局上限已更新为 ${GLOBAL_MAX.toFixed(1)} 层`);
+        loadPortfolio();
+      }
+    }
+
+    async function loadAiBrief(force = false) {
+      const body = document.getElementById('ai-body');
+      const meta = document.getElementById('ai-meta');
+      body.textContent = '⏳ 正在拉取 4H/12H/1D 多周期对数坐标遥测并请求 DeepSeek 研判（约 5~10 秒）...';
+      try {
+        const res = await fetch('/api/ai_brief' + (force ? '?force=1' : ''), { headers: { 'X-Token': tokenEl.value } });
+        const d = await res.json();
+        if (!res.ok || !d.ok) {
+          body.textContent = '❌ ' + (d.error || 'AI 研报拉取失败');
+          return;
+        }
+        meta.textContent = `${d.model} · ${d.updated_at}`;
+        body.textContent = d.brief;
+      } catch (e) {
+        body.textContent = '❌ 请求超时或网络异常';
+      }
+    }
+
+    async function loadAlerts() {
+      try {
+        const res = await fetch('/api/alerts', { headers: { 'X-Token': tokenEl.value } });
+        if (!res.ok) return;
+        ALERTS_CACHE = await res.json();
+        const box = document.getElementById('alerts-list');
+        if (!ALERTS_CACHE.length) {
+          box.innerHTML = '<div style="color:var(--muted)">暂无价格警报</div>';
+          return;
+        }
+        box.innerHTML = ALERTS_CACHE.map((a, idx) => `
+          <div class="alert-row">
+            <div>
+              <div style="font-weight:700">${a.title || a.contract}</div>
+              <div class="mono" style="font-size:11px;color:var(--muted)">${a.contract} ${a.op} ${fmt(a.price)} · ${a.triggered ? '已触发 (' + (a.triggered_at || '') + ')' : '盯盘中'}</div>
+            </div>
+            <div style="display:flex;gap:5px">
+              ${a.triggered ? `<button class="btn" style="padding:3px 7px;font-size:10px" onclick="resetAlert(${idx})">重激活</button>` : ''}
+              <button class="btn danger" style="padding:3px 7px;font-size:10px" onclick="delAlert(${idx})">删</button>
+            </div>
+          </div>
+        `).join('');
+      } catch (e) {}
+    }
+
+    function toggleAddAlert() {
+      const b = document.getElementById('add-alert-box');
+      b.style.display = b.style.display === 'none' ? 'block' : 'none';
+    }
+
+    async function addAlert() {
+      const contract = document.getElementById('al-contract').value.trim().toUpperCase();
+      const op = document.getElementById('al-op').value.trim() === '>=' ? '>=' : '<=';
+      const price = Number(document.getElementById('al-price').value);
+      const title = document.getElementById('al-title').value.trim() || `${contract} ${op} ${price}`;
+      if (!contract || !price) return toast('请填写合约和有效价格');
+      const next = [...ALERTS_CACHE, { id: 'al_' + Date.now(), contract, op, price, title, note: title, triggered: false }];
+      const res = await fetch('/api/alerts', { method: 'POST', headers: hdrs(), body: JSON.stringify(next) });
+      if (res.ok) {
+        toggleAddAlert();
+        toast('✅ 价格警报已保存并即时生效');
+        loadAlerts();
+      }
+    }
+
+    async function resetAlert(idx) {
+      ALERTS_CACHE[idx].triggered = false;
+      await fetch('/api/alerts', { method: 'POST', headers: hdrs(), body: JSON.stringify(ALERTS_CACHE) });
+      toast('✅ 警报已重新激活');
+      loadAlerts();
+    }
+
+    async function delAlert(idx) {
+      ALERTS_CACHE.splice(idx, 1);
+      await fetch('/api/alerts', { method: 'POST', headers: hdrs(), body: JSON.stringify(ALERTS_CACHE) });
+      toast('🗑️ 警报已删除');
+      loadAlerts();
+    }
+
+    async function testEmail() {
+      toast('📧 正在发送测试邮件...');
+      const res = await fetch('/api/alerts/test', { method: 'POST', headers: hdrs(), body: '{}' });
+      const d = await res.json();
+      toast(d.ok ? '✅ 测试邮件已送达 QQ 邮箱！' : '❌ 发送失败：' + (d.error || '检查 SMTP'));
+    }
+
+    async function refreshAll(forceWave = false) {
+      await Promise.all([loadBiasAndWaves(forceWave), loadPortfolio(), loadAlerts()]);
+    }
+
+    refreshAll(false);
+    setInterval(loadPortfolio, 15000);
+  </script>
+</body>
+</html>
