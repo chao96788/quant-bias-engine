@@ -27,7 +27,12 @@ python scripts/monthly_breakdown.py --zip user_data/backtest_results/<file>.zip 
 
 使用 `research_lab/lab.py` 生成报告时，`research_lab/report.py` 也会自动在 `report.html` 中展开每个策略的按月分段收益拆解表。
 
-### 1.2 公平对照与防泄漏原则
+### 1.2 双轨归因登记（`RESEARCH_LOG.md`）
+所有合并进仓库的策略或量化实验室研究，必须在 `RESEARCH_LOG.md` 的对应轨道登记归因条目，保持研究总账本完整透明：
+- **Track A（主线生产策略演进）**：直接改动并晋级至实盘主线（`HumanBiasExecutionStrategy.py`）的版本迭代；
+- **Track B（短线策略与社区量化实验室专项归因）**：短线 SCALP 专项优化、新因子/止盈止损消融、或 `research_lab/` 独立实验（通过样本外与按月拆解审计后可晋级至 Track A）。
+
+### 1.3 公平对照与防泄漏原则
 - 必须与当前主线冠军版本在**同一数据集、同一时间区间、同一手续费与杠杆配置**下同台对比；
 - 涉及机器学习/统计模型的改动，必须使用严格时间切分（Purged Walk-Forward OOS），禁止使用未来函数或全局标准化泄漏；
 - 禁止用实盘账户或 `.env` 密钥直接跑实验（`research_lab/` 仅使用公开行情与独立目录）。
