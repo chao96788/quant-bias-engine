@@ -2,17 +2,19 @@ import base64
 import json
 import math
 import os
+import sqlite3
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 BIAS_FILE = Path("/data/bias.json")
 ALERTS_FILE = Path("/data/alerts.json")
 ATH_FILE = Path("/data/equity_ath.json")
+LIVE_DB_FILE = Path("/data/tradesv3_live.sqlite")
 INDEX_HTML_FILE = Path(__file__).parent / "index.html"
 TOKEN = os.environ.get("BIAS_PANEL_TOKEN", "ChangeMe123!")
 
@@ -614,6 +616,88 @@ def _ft_request(endpoint: str, method: str = "GET", payload=None, timeout: int =
         return json.loads(resp.read().decode("utf-8"))
 
 
+def get_pair_chart_data(pair: str, timeframe: str = "15m", limit: int = 200):
+    tf = timeframe if timeframe in ("15m", "1h", "4h", "1d") else "15m"
+    limit = max(60, min(300, int(limit)))
+    contract = pair_to_gate_contract(pair)
+    raw = _fetch_gate_klines(contract, tf, limit=limit)
+    closes = [x["c"] for x in raw]
+    log_c = [math.log(max(c, 1e-9)) for c in closes]
+    e20 = [math.exp(v) for v in _ema_list(log_c, 20)]
+    e52 = [math.exp(v) for v in _ema_list(log_c, 52)]
+
+    candles = [
+        {"time": x["t"], "open": x["o"], "high": x["h"], "low": x["l"], "close": x["c"]}
+        for x in raw
+    ]
+    ema20 = [{"time": raw[i]["t"], "value": round(e20[i], 4)} for i in range(len(raw))]
+    ema52 = [{"time": raw[i]["t"], "value": round(e52[i], 4)} for i in range(len(raw))]
+
+    # Read open & recent closed trades for this pair from live SQLite (read-only)
+    open_trade = None
+    markers = []
+    if LIVE_DB_FILE.exists() and raw:
+        min_t = raw[0]["t"]
+        try:
+            con = sqlite3.connect(f"file:{LIVE_DB_FILE}?mode=ro", uri=True, timeout=5)
+            rows = con.execute(
+                "SELECT id, is_short, is_open, open_rate, close_rate, stop_loss, open_date, close_date, close_profit_abs "
+                "FROM trades WHERE pair=? ORDER BY id DESC LIMIT 30",
+                (pair,),
+            ).fetchall()
+            con.close()
+            for r in rows:
+                tid, is_short, is_open, open_r, close_r, sl, od, cd, pnl = r
+                if is_open and open_trade is None:
+                    open_trade = {
+                        "trade_id": tid,
+                        "is_short": bool(is_short),
+                        "open_rate": float(open_r or 0.0),
+                        "stop_loss": float(sl or 0.0),
+                    }
+                if od:
+                    try:
+                        ots = int(datetime.fromisoformat(str(od).replace("Z", "+00:00")).replace(tzinfo=timezone.utc).timestamp())
+                        if ots >= min_t:
+                            markers.append({
+                                "time": ots,
+                                "position": "aboveBar" if is_short else "belowBar",
+                                "color": "#ff4d6a" if is_short else "#00d68f",
+                                "shape": "arrowDown" if is_short else "arrowUp",
+                                "text": f"#{tid} {'空' if is_short else '多'}",
+                            })
+                    except Exception:
+                        pass
+                if (not is_open) and cd:
+                    try:
+                        cts = int(datetime.fromisoformat(str(cd).replace("Z", "+00:00")).replace(tzinfo=timezone.utc).timestamp())
+                        if cts >= min_t:
+                            p_val = float(pnl or 0.0)
+                            markers.append({
+                                "time": cts,
+                                "position": "belowBar" if is_short else "aboveBar",
+                                "color": "#22d3ee" if p_val >= 0 else "#f59e0b",
+                                "shape": "circle",
+                                "text": f"平 {p_val:+.2f}U",
+                            })
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+    markers.sort(key=lambda m: m["time"])
+    return {
+        "ok": True,
+        "pair": pair,
+        "timeframe": tf,
+        "candles": candles,
+        "ema20": ema20,
+        "ema52": ema52,
+        "open_trade": open_trade,
+        "markers": markers,
+    }
+
+
 def get_live_portfolio():
     out = {
         "ok": False,
@@ -698,6 +782,17 @@ class Handler(BaseHTTPRequestHandler):
             if not self._auth():
                 return self._send(401, {"error": "unauthorized"})
             self._send(200, get_live_portfolio())
+        elif parsed.path == "/api/candles":
+            if not self._auth():
+                return self._send(401, {"error": "unauthorized"})
+            qs = parse_qs(parsed.query or "")
+            pair = (qs.get("pair") or ["BTC/USDT:USDT"])[0]
+            tf = (qs.get("timeframe") or ["15m"])[0]
+            limit = int((qs.get("limit") or ["200"])[0])
+            try:
+                self._send(200, get_pair_chart_data(pair, tf, limit))
+            except Exception as e:
+                self._send(500, {"ok": False, "error": str(e)})
         elif parsed.path == "/api/waves":
             if not self._auth():
                 return self._send(401, {"error": "unauthorized"})
