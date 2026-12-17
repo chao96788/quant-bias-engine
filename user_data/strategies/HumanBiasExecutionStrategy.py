@@ -668,8 +668,11 @@ class HumanBiasExecutionStrategy(IStrategy):
             pair_cfg = self._get_pair_config(pair)
             bias = pair_cfg["bias"]
             mode = pair_cfg["mode"]
-            allow_long = bias == "LONG"
-            allow_short = bias == "SHORT"
+            if bias == "AUTO":
+                allow_long, allow_short = self._mechanical_directions(dataframe)
+            else:
+                allow_long = bias == "LONG"
+                allow_short = bias == "SHORT"
 
             # === V30 独立短线均值回归核（SCALP）：15m 2.5σ 极值插针反打回 15m Log-EMA20 ===
             if mode == "SCALP":
@@ -806,10 +809,11 @@ class HumanBiasExecutionStrategy(IStrategy):
                 return "mr_tp_mid"
             if not self._is_backtest():
                 bias = self._get_pair_config(pair)["bias"]
-                if (not trade.is_short) and bias != "LONG":
-                    return "manual_bias_exit"
-                if trade.is_short and bias != "SHORT":
-                    return "manual_bias_exit"
+                if bias != "AUTO":
+                    if (not trade.is_short) and bias != "LONG":
+                        return "manual_bias_exit"
+                    if trade.is_short and bias != "SHORT":
+                        return "manual_bias_exit"
             return None
 
         # === 1. 全天候箱体横盘单：宽止损 + 快止盈（回归中轴或 +0.9% 落袋，变盘 ADX > 28 逆势撤退） ===
@@ -822,25 +826,25 @@ class HumanBiasExecutionStrategy(IStrategy):
                 return "box_tp_mid"
             # 若 1H ADX 突破 28 说明横盘结束进入强单边：如果与大方向相反，果断平仓不扛单
             if float(last["adx_1h"]) >= 28.0:
-                if self._is_backtest():
+                bias = "AUTO" if self._is_backtest() else self._get_pair_config(pair)["bias"]
+                if bias == "AUTO":
                     against_trend = (trade.is_short and last["ema20_4h"] > last["ema52_4h"]) or (
                         (not trade.is_short) and last["ema20_4h"] < last["ema52_4h"]
                     )
                 else:
-                    bias = self._get_pair_config(pair)["bias"]
                     against_trend = (trade.is_short and bias == "LONG") or ((not trade.is_short) and bias == "SHORT")
                 if against_trend:
                     return "box_breakout_escape"
             return None
 
         # === 2. 主趋势长线单：大方向反转/切换为观望时离场 ===
-        if self._is_backtest():
+        bias = "AUTO" if self._is_backtest() else self._get_pair_config(pair)["bias"]
+        if bias == "AUTO":
             if (not trade.is_short) and last["ema20_4h"] < last["ema52_4h"]:
                 return "trend_4h_flip_exit"
             if trade.is_short and last["ema20_4h"] > last["ema52_4h"]:
                 return "trend_4h_flip_exit"
         else:
-            bias = self._get_pair_config(pair)["bias"]
             if (not trade.is_short) and bias != "LONG":
                 return "manual_bias_exit"
             if trade.is_short and bias != "SHORT":
@@ -871,7 +875,7 @@ class HumanBiasExecutionStrategy(IStrategy):
             if self._is_backtest()
             else self._get_pair_config(trade.pair)
         )
-        if not self._is_backtest():
+        if not self._is_backtest() and cfg["bias"] != "AUTO":
             if (trade.is_short and cfg["bias"] != "SHORT") or (not trade.is_short and cfg["bias"] != "LONG"):
                 return None
 

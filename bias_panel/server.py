@@ -483,6 +483,7 @@ HTML_PAGE = """<!DOCTYPE html>
           <button class="long ${bias==='LONG'?'active':''}" onclick="save('${pair}','LONG','${mode}','${id}')">只做多 LONG</button>
           <button class="neutral ${bias==='NEUTRAL'?'active':''}" onclick="save('${pair}','NEUTRAL','${mode}','${id}')">观望 / 平仓</button>
           <button class="short ${bias==='SHORT'?'active':''}" onclick="save('${pair}','SHORT','${mode}','${id}')">只做空 SHORT</button>
+          <button style="${bias==='AUTO'?'background:#0e7490;border-color:#22d3ee;color:#fff':''}" onclick="save('${pair}','AUTO','${mode}','${id}')">🤖 全自动 AUTO</button>
         </div>
         <div class="btns" style="margin-top:-2px">
           <button style="${mode==='SWING'?'background:#1f6feb;border-color:#58a6ff;color:#fff':''}" onclick="save('${pair}','${bias}','SWING','${id}')">📈 长线趋势 SWING (V25a)</button>
@@ -635,7 +636,7 @@ class Handler(BaseHTTPRequestHandler):
         initial_layers = max(0.5, min(10.0, float(payload.get("initial_layers", 1.0))))
         add_layers = max(0.5, min(5.0, float(payload.get("add_layers", 0.5))))
         max_layers = max(initial_layers, min(10.0, float(payload.get("max_layers", 3.5))))
-        if not pair or bias not in ("LONG", "SHORT", "NEUTRAL"):
+        if not pair or bias not in ("LONG", "SHORT", "NEUTRAL", "AUTO"):
             return self._send(400, {"error": "invalid payload"})
         data[pair] = {
             "bias": bias,
